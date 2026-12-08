@@ -1,5 +1,6 @@
 package io.paymentslab.support
 
+import io.paymentslab.fraud.FraudLimits
 import io.paymentslab.platform.AppConfig
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -30,6 +31,7 @@ final class TestContainers {
                 postgres.username,
                 postgres.password,
                 4,
-                "redis://${redis.host}:${redis.getMappedPort(REDIS_PORT)}".toString())
+                "redis://${redis.host}:${redis.getMappedPort(REDIS_PORT)}".toString(),
+                FraudLimits.defaults())
     }
 }

@@ -6,7 +6,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 
 | Area | Status |
 |---|---|
-| Design proposal (`docs/DESIGN.md`) | D1–D4, D7, D8, D9, D11 decided; D5, D6 and D10 open |
+| Design proposal (`docs/DESIGN.md`) | D1–D9 and D11 recorded; D10 open. D5 and D6 are recorded in ADR 0011 with Phase 4 |
 | Phase 2 plan (`docs/phase-2-plan.md`) | Approved by the student (2026-10-29) |
 | Phase 1: skeleton, PostgreSQL 18, health, Money, config, OpenAPI v0, threat model, ADRs, test matrix | **VERIFIED** (2026-10-29) |
 | Phase 2, Slice 2a: ledger core (journal, guards, LedgerService, InvariantChecker) | **VERIFIED** (2026-10-29) |
@@ -17,7 +17,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 | Phase 2, Slice 2f: model-based runs (50 seeds × 200 operations through the API) | **VERIFIED** (2026-11-03) |
 | **Phase 2 overall** | **VERIFIED**; waiting for the student's review |
 | Phase 3: outbox, recovery demos | PLANNED |
-| Phase 4: fraud rules, Redis velocity | PLANNED |
+| Phase 4: fraud rules, Redis velocity | **VERIFIED** (2026-12-08); see the log. Defaults stay above any legal amount, so Phases 1–2 behaviour is unchanged unless thresholds are lowered |
 | Phase 5: ops and security | PLANNED |
 | Phase 6: benchmarks, Kubernetes | PLANNED |
 
@@ -77,7 +77,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   Phase 3 recovery checks.
 - A customer can learn whether an account id exists by sending a transfer to it (T25, accepted: ids are
   random UUIDs).
-- No fraud screening yet; the slot is marked in `TransferService` (Phase 4).
+- Fraud screening is on (Phase 4). Default thresholds sit above any legal transfer, so they do not change existing outcomes until a deployment lowers them.
 - If the connection pool is exhausted (Hikari waits 1 s), the request fails with a generic 500 instead
   of `503 DEPENDENCY_UNAVAILABLE`. Duplicates hold a connection while they wait (ADR 0007), so a burst of
   duplicates larger than the pool can reach this. Fix in 2d or Phase 5.
@@ -111,6 +111,27 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2026-12-08 · Phase 4: fraud rules and Redis velocity (issue #7)
+
+Ruleset `v1` screens each transfer after the idempotency key is held and before any account lock.
+`APPROVE`, `REVIEW` and `DECLINE` are stored on the payment with the reason codes (`V7`). The most
+severe outcome wins. REVIEW and a risk DECLINE write a payment and an outbox event and no journal
+entry. `POST /v1/admin/reviews/{id}` approves (re-checking funds) or declines. Velocity is one Lua
+script: window `(now−w, now]`, member `SHA-256(caller, key)`, `ZADD NX`. ADR 0011 records D5
+(Redis down → at least REVIEW, readiness stays open) and D6 (distinct attempts, including declines).
+Default thresholds sit above any legal transfer amount, so existing outcomes do not change until
+they are lowered. `docs/fraud-rules.md` describes the rules and what a later learned model would
+have to keep separate.
+
+**Verified here:**
+- `FraudRulesSpec`: 5 passed.
+- `AppConfigSpec`: passed (config still redacts the database password).
+- `RedisVelocitySpec`: 4 passed (excluded edge, included edge, same key once, 32 concurrent attempts).
+- `FraudApiSpec`: 6 passed (review, risk decline, approve + replay, decline and uncovered approve, auth and 404, logs).
+- `FraudOutageSpec`: 1 passed (Redis stopped → REVIEW, no journal entry, ready stays 200).
+- Regression: `OpenApiContractSpec`, `TransferApiSpec`, `TransferAtomicitySpec`, `TransferConcurrencySpec`, `ReversalApiSpec` passed.
+- `LedgerModelSpec`: 50 seeds × 200 operations, plus the coverage feature, passed (BUILD SUCCESSFUL in 37s).
 
 ### 2026-11-04 · MIT license (student's decision)
 
@@ -633,8 +654,8 @@ own rationale.
 | D2 | Idempotency protocol | 0007 | Claude | Single transaction | **Student, 2026-10-29: single transaction** | *(pending: explain-back)* |
 | D3 | Concurrency control | 0006 | Claude | READ COMMITTED + ordered `FOR NO KEY UPDATE` | **Student, 2026-10-29: ordered row locks** | *(pending: explain-back)* |
 | D4 | Decline over HTTP | 0009 | Claude | 201 + `status=DECLINED` | **Student, 2026-10-30: 201 + DECLINED** | *(pending: explain-back)* |
-| D5 | Redis outage | — | Claude | Non-gating readiness (implemented provisionally); route to REVIEW | — | |
-| D6 | Velocity counts | — | Claude | Distinct attempts per (caller, key) | — | |
+| D5 | Redis outage | 0011 | DESIGN §15 | Non-gating readiness; route velocity-dependent decisions to REVIEW | Recorded with Phase 4, 2026-12-08 | See ADR 0011. Owner confirmation still open. |
+| D6 | Velocity counts | 0011 | DESIGN §15 | Distinct attempts per (caller, key), including declines | Recorded with Phase 4, 2026-12-08 | See ADR 0011. Owner confirmation still open. |
 | D7 | Reversal of spent funds | 0010 | Claude | Decline; operator-only; reversals may post to FROZEN (not CLOSED) accounts | **Student, 2026-11-03: decline; FROZEN allowed** | *(pending: explain-back)* |
 | D8 | Posting sign convention | 0005 | Claude | Signed amounts, credit positive | **Student, 2026-10-29: signed amounts** | "Signed amounts directly express balance changes and make the balancing rule simple: all postings for an entry must sum to zero. A separate DEBIT/CREDIT column would require translating that direction into a sign when calculating balances." (2026-11-03) |
 | D9 | Auth timing | 0008 | Claude | Minimal API-key auth in Phase 2 | **Student, 2026-10-29: minimal auth in Phase 2** | *(pending: explain-back)* |

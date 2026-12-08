@@ -255,12 +255,12 @@ paths:
 
   /v1/admin/reviews/{transferId}:
     post:
-      x-status: planned
-      x-phase: 4
       tags: [operators]
       operationId: decideReview
       summary: Approve or decline a REVIEW_REQUIRED transfer. Operators only.
-      description: Approval re-checks funds at that moment and may still decline (DESIGN A5).
+      description: >
+        Approval re-checks funds at that moment and may still decline (DESIGN A5). The stored
+        answer is POSTED or DECLINED. A transfer that is not REVIEW_REQUIRED gets 409.
       parameters:
         - $ref: "#/components/parameters/TransferId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -273,6 +273,9 @@ paths:
       responses:
         "200":
           description: The transfer after the decision (POSTED or DECLINED).
+          headers:
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
           content:
             application/json:
               schema:

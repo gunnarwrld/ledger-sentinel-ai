@@ -1,6 +1,7 @@
 package io.paymentslab.support
 
 import com.zaxxer.hikari.HikariDataSource
+import io.paymentslab.fraud.FraudLimits
 import io.paymentslab.platform.AppConfig
 import org.jooq.Configuration
 import org.jooq.DSLContext
@@ -10,9 +11,6 @@ import org.jooq.impl.DSL
 
 /** A database owned by one spec (or one feature). Closing it drops the database. */
 final class TestDatabase implements AutoCloseable {
-
-    /** The API only talks to Redis in /health/ready, so API specs point it at a closed port. */
-    private static final String UNUSED_REDIS = "redis://127.0.0.1:1"
 
     final String name
     final String jdbcUrl
@@ -36,9 +34,14 @@ final class TestDatabase implements AutoCloseable {
         dsl.transactionResult({ Configuration configuration -> work(DSL.using(configuration)) } as TransactionalCallable<T>)
     }
 
-    /** Config for starting the whole app (same wiring as Main) on this database and an ephemeral port. */
+    /** Config for starting the whole app (same wiring as Main) on this database, shared Redis, and an ephemeral port. */
     AppConfig appConfig(int poolSize = 4) {
-        new AppConfig("127.0.0.1", 0, jdbcUrl, username, password, poolSize, UNUSED_REDIS)
+        appConfig(poolSize, TestDatabases.redisUrl(), FraudLimits.defaults())
+    }
+
+    /** Same database, with an explicit Redis and fraud thresholds (outage and rule specs). */
+    AppConfig appConfig(int poolSize, String redisUrl, FraudLimits limits) {
+        new AppConfig("127.0.0.1", 0, jdbcUrl, username, password, poolSize, redisUrl, limits)
     }
 
     @Override

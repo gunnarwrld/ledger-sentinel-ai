@@ -597,12 +597,12 @@ exists before any POST endpoint ships.
 - [ ] Docs state at-least-once delivery, no exactly-once claim
 
 ### Phase 4: fraud screening
-- [ ] Explainable, versioned rules; decision and reason codes stored with the payment
-- [ ] Lua sliding window: boundary tests at `now−w` (excluded) and `now−w+1ms` (included), driven by the injected clock
-- [ ] N concurrent attempts are counted exactly N; replays and retries of the same key are counted once
-- [ ] Redis outage policy implemented and tested by stopping or pausing the container
-- [ ] REVIEW_REQUIRED and DECLINED never create journal entries; operator review flow works
-- [ ] Logs contain decisions without sensitive data; an ML-extension note covers data, leakage, evaluation and monitoring
+- [x] Explainable, versioned rules; decision and reason codes stored with the payment
+- [x] Lua sliding window: boundary tests at `now−w` (excluded) and `now−w+1ms` (included), driven by the injected clock
+- [x] N concurrent attempts are counted exactly N; replays and retries of the same key are counted once
+- [x] Redis outage policy implemented and tested by stopping or pausing the container
+- [x] REVIEW_REQUIRED and DECLINED never create journal entries; operator review flow works
+- [x] Logs contain decisions without sensitive data; an extension note covers data, leakage, evaluation and monitoring (`docs/fraud-rules.md`)
 
 ### Phase 5: operations and security
 - [ ] Auth hardening, operator role, BOLA tests on every account-scoped route, body/field limits, secrets only via env or secret files and never logged
@@ -673,7 +673,7 @@ against it; interviewers care more about your reasoning than about which option 
 **Decided (by the student):** D1 keep SparkJava (ADR 0001) · D2 single transaction
 (ADR 0007) · D3 ordered row locks (ADR 0006) · D8 signed amounts (ADR 0005) · D9 minimal auth in
 Phase 2 (ADR 0008) · D11 PostgreSQL 18 (ADR 0003), all 2026-10-29 · D4 201 + DECLINED (ADR 0009,
-2026-10-30) · D7 decline uncovered reversals, allow FROZEN accounts (ADR 0010, 2026-11-03). **Open:** D5, D6, D10.
+2026-10-30) · D7 decline uncovered reversals, allow FROZEN accounts (ADR 0010, 2026-11-03) · D5 Redis outage routes velocity to REVIEW, D6 distinct attempts per caller and key (ADR 0011, 2026-12-08). **Open:** D10.
 
 | # | Decision | Options | My recommendation | Question to answer yourself |
 |---|---|---|---|---|

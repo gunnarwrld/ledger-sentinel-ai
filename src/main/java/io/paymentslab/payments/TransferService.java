@@ -5,6 +5,10 @@ import static io.paymentslab.db.Tables.PAYMENTS;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.paymentslab.db.tables.records.PaymentsRecord;
+import io.paymentslab.fraud.Decision;
+import io.paymentslab.fraud.FraudScreen;
+import io.paymentslab.fraud.Outcome;
+import io.paymentslab.fraud.ReasonCode;
 import io.paymentslab.ledger.AccountNotActiveException;
 import io.paymentslab.ledger.AccountQueries;
 import io.paymentslab.ledger.EntryKind;
@@ -13,6 +17,8 @@ import io.paymentslab.ledger.JournalEntryRequest;
 import io.paymentslab.ledger.LedgerService;
 import io.paymentslab.ledger.Posting;
 import io.paymentslab.money.Money;
+import io.paymentslab.money.SupportedCurrencies;
+import io.paymentslab.money.TransferAmount;
 import io.paymentslab.outbox.OutboxWriter;
 import io.paymentslab.platform.FaultInjector;
 import java.io.UncheckedIOException;
@@ -28,7 +34,8 @@ import org.jooq.impl.DSL;
 /**
  * Creates transfers (DESIGN §3.2) inside the caller's transaction, which also holds the idempotency
  * key. Locks are taken in a fixed order: the key first, then both accounts in id order (in
- * {@link LedgerService}), so neither duplicates nor opposite transfers can deadlock.
+ * {@link LedgerService}), so neither duplicates nor opposite transfers can deadlock. Fraud screening
+ * runs after the key is held and before any account lock.
  */
 public final class TransferService {
 
@@ -41,19 +48,23 @@ public final class TransferService {
     private final AccountQueries accounts;
     private final OutboxWriter outbox;
     private final FaultInjector faults;
+    private final FraudScreen fraud;
     private final ObjectMapper json = new ObjectMapper();
 
-    public TransferService(LedgerService ledger, AccountQueries accounts, OutboxWriter outbox, FaultInjector faults) {
+    public TransferService(
+            LedgerService ledger, AccountQueries accounts, OutboxWriter outbox, FaultInjector faults, FraudScreen fraud) {
         this.ledger = ledger;
         this.accounts = accounts;
         this.outbox = outbox;
         this.faults = faults;
+        this.fraud = fraud;
     }
 
     /**
-     * Posts the transfer, or records a decline when the ledger refuses it (ADR 0009). Either way one
-     * payment row and one outbox event are written. The ledger refuses before writing anything, so
-     * this transaction can still record the decline.
+     * Posts the transfer, or records a decline when the ledger or the rules refuse it (ADR 0009).
+     * REVIEW and a risk DECLINE write a payment and an outbox event and no journal entry. Either way
+     * one payment row and one outbox event are written. The ledger refuses before writing anything,
+     * so this transaction can still record a funds decline.
      *
      * @throws AccountNotVisibleException if the caller doesn't own the source or the destination doesn't exist
      */
@@ -63,7 +74,14 @@ public final class TransferService {
                 || !accounts.exists(tx, command.destination())) {
             throw new AccountNotVisibleException();
         }
-        // Phase 4: fraud screening goes here, after the idempotency key and before any account lock.
+        Decision decision = fraud.screen(tx, command);
+        if (decision.outcome() == Outcome.DECLINE) {
+            return store(tx, command, PaymentStatus.DECLINED, DeclineReason.RISK_DECLINED, null, decision,
+                    "transfer.declined");
+        }
+        if (decision.outcome() == Outcome.REVIEW) {
+            return store(tx, command, PaymentStatus.REVIEW_REQUIRED, null, null, decision, "transfer.review");
+        }
 
         PaymentStatus status = PaymentStatus.POSTED;
         DeclineReason declineReason = null;
@@ -77,26 +95,45 @@ public final class TransferService {
             status = PaymentStatus.DECLINED;
             declineReason = DeclineReason.ACCOUNT_NOT_ACTIVE;
         }
+        String event = status == PaymentStatus.POSTED ? "transfer.posted" : "transfer.declined";
+        return store(tx, command, status, declineReason, entryId, decision, event);
+    }
 
-        PaymentsRecord payment = tx.insertInto(PAYMENTS)
-                .set(PAYMENTS.ID, UUID.randomUUID())
-                .set(PAYMENTS.CALLER_ID, command.callerId())
-                .set(PAYMENTS.IDEMPOTENCY_KEY, command.idempotencyKey())
-                .set(PAYMENTS.SOURCE_ACCOUNT_ID, command.source())
-                .set(PAYMENTS.DEST_ACCOUNT_ID, command.destination())
-                .set(PAYMENTS.CURRENCY, command.amount().money().currency().getCurrencyCode())
-                .set(PAYMENTS.AMOUNT_MINOR, command.amount().money().minor())
-                .set(PAYMENTS.REFERENCE, command.reference())
-                .set(PAYMENTS.STATUS, status.name())
-                .set(PAYMENTS.DECLINE_REASON, declineReason == null ? null : declineReason.name())
-                .set(PAYMENTS.JOURNAL_ENTRY_ID, entryId)
-                .returning()
-                .fetchSingle();
-        Transfer transfer = toTransfer(payment);
-        outbox.append(tx, "transfer", transfer.id(),
-                status == PaymentStatus.POSTED ? "transfer.posted" : "transfer.declined", eventPayload(transfer));
-        faults.at(BEFORE_COMMIT);
-        return transfer;
+    /**
+     * Approves or declines a REVIEW_REQUIRED transfer. Approval re-checks the accounts and the
+     * balance and may still decline (DESIGN A5). A decline here is a stored outcome, same as a
+     * transfer the rules or the ledger refused. Lock order: the idempotency key (taken by the
+     * caller), then this payment's row, then both accounts in id order.
+     *
+     * @throws TransferNotFoundException if there is no such transfer
+     * @throws InvalidStateTransitionException unless the transfer is REVIEW_REQUIRED
+     */
+    public Transfer review(DSLContext tx, UUID transferId, boolean approve) {
+        PaymentsRecord payment = tx.selectFrom(PAYMENTS).where(PAYMENTS.ID.eq(transferId)).forNoKeyUpdate().fetchOne();
+        if (payment == null) {
+            throw new TransferNotFoundException();
+        }
+        PaymentStatus current = PaymentStatus.valueOf(payment.getStatus());
+        PaymentStatus target = approve ? PaymentStatus.POSTED : PaymentStatus.DECLINED;
+        if (!current.canBecome(target)) {
+            throw new InvalidStateTransitionException(current, target);
+        }
+        Decision screened = decisionOf(payment);
+        if (!approve) {
+            return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.RISK_DECLINED, null, screened,
+                    "transfer.declined");
+        }
+        TransferCommand command = commandFrom(payment);
+        try {
+            UUID entryId = ledger.post(tx, entry(command)).entryId();
+            return finishReview(tx, payment, PaymentStatus.POSTED, null, entryId, screened, "transfer.posted");
+        } catch (InsufficientFundsException refused) {
+            return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.INSUFFICIENT_FUNDS, null, screened,
+                    "transfer.declined");
+        } catch (AccountNotActiveException refused) {
+            return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.ACCOUNT_NOT_ACTIVE, null, screened,
+                    "transfer.declined");
+        }
     }
 
     /**
@@ -136,7 +173,7 @@ public final class TransferService {
             throw new IllegalStateException("payment " + transferId + " changed while its row was locked");
         }
         Transfer transfer = toTransfer(reversed);
-        outbox.append(tx, "transfer", transfer.id(), "transfer.reversed", eventPayload(transfer));
+        outbox.append(tx, "transfer", transfer.id(), "transfer.reversed", eventPayload(transfer, decisionOf(reversed)));
         faults.at(REVERSAL_BEFORE_COMMIT);
         return transfer;
     }
@@ -154,11 +191,81 @@ public final class TransferService {
         return db.selectFrom(PAYMENTS).where(PAYMENTS.ID.eq(transferId)).fetchOptional(TransferService::toTransfer);
     }
 
+    private Transfer store(
+            DSLContext tx, TransferCommand command, PaymentStatus status, DeclineReason declineReason, UUID entryId,
+            Decision decision, String eventType) {
+        PaymentsRecord payment = tx.insertInto(PAYMENTS)
+                .set(PAYMENTS.ID, UUID.randomUUID())
+                .set(PAYMENTS.CALLER_ID, command.callerId())
+                .set(PAYMENTS.IDEMPOTENCY_KEY, command.idempotencyKey())
+                .set(PAYMENTS.SOURCE_ACCOUNT_ID, command.source())
+                .set(PAYMENTS.DEST_ACCOUNT_ID, command.destination())
+                .set(PAYMENTS.CURRENCY, command.amount().money().currency().getCurrencyCode())
+                .set(PAYMENTS.AMOUNT_MINOR, command.amount().money().minor())
+                .set(PAYMENTS.REFERENCE, command.reference())
+                .set(PAYMENTS.STATUS, status.name())
+                .set(PAYMENTS.DECLINE_REASON, declineReason == null ? null : declineReason.name())
+                .set(PAYMENTS.JOURNAL_ENTRY_ID, entryId)
+                .set(PAYMENTS.FRAUD_RULESET, decision.rulesetVersion())
+                .set(PAYMENTS.FRAUD_OUTCOME, decision.outcome().name())
+                .set(PAYMENTS.FRAUD_REASONS, reasonNames(decision))
+                .returning()
+                .fetchSingle();
+        Transfer transfer = toTransfer(payment);
+        outbox.append(tx, "transfer", transfer.id(), eventType, eventPayload(transfer, decision));
+        faults.at(BEFORE_COMMIT);
+        return transfer;
+    }
+
+    private Transfer finishReview(
+            DSLContext tx, PaymentsRecord payment, PaymentStatus status, DeclineReason declineReason, UUID entryId,
+            Decision screened, String eventType) {
+        PaymentsRecord updated = tx.update(PAYMENTS)
+                .set(PAYMENTS.STATUS, status.name())
+                .set(PAYMENTS.DECLINE_REASON, declineReason == null ? null : declineReason.name())
+                .set(PAYMENTS.JOURNAL_ENTRY_ID, entryId)
+                .set(PAYMENTS.UPDATED_AT, DSL.currentOffsetDateTime())
+                .where(PAYMENTS.ID.eq(payment.getId()))
+                .and(PAYMENTS.STATUS.eq(PaymentStatus.REVIEW_REQUIRED.name()))
+                .returning()
+                .fetchOne();
+        if (updated == null) {
+            throw new IllegalStateException("payment " + payment.getId() + " changed while its row was locked");
+        }
+        Transfer transfer = toTransfer(updated);
+        outbox.append(tx, "transfer", transfer.id(), eventType, eventPayload(transfer, screened));
+        faults.at(BEFORE_COMMIT);
+        return transfer;
+    }
+
     private static JournalEntryRequest entry(TransferCommand command) {
         Money money = command.amount().money();
         return new JournalEntryRequest(EntryKind.TRANSFER, money.currency(), null, List.of(
                 new Posting(command.source(), money.negate()),
                 new Posting(command.destination(), money)));
+    }
+
+    /** Rebuilds the original request so approval posts the same entry the transfer would have. */
+    private static TransferCommand commandFrom(PaymentsRecord payment) {
+        return new TransferCommand(
+                payment.getCallerId(),
+                payment.getIdempotencyKey(),
+                payment.getSourceAccountId(),
+                payment.getDestAccountId(),
+                TransferAmount.of(payment.getAmountMinor(), SupportedCurrencies.parse(payment.getCurrency().trim())),
+                payment.getReference());
+    }
+
+    private static Decision decisionOf(PaymentsRecord row) {
+        String[] codes = row.getFraudReasons();
+        List<ReasonCode> reasons = codes == null
+                ? List.of()
+                : java.util.Arrays.stream(codes).map(ReasonCode::valueOf).toList();
+        return new Decision(row.getFraudRuleset(), Outcome.valueOf(row.getFraudOutcome()), reasons);
+    }
+
+    private static String[] reasonNames(Decision decision) {
+        return decision.reasons().stream().map(Enum::name).toArray(String[]::new);
     }
 
     private static Transfer toTransfer(PaymentsRecord row) {
@@ -169,7 +276,7 @@ public final class TransferService {
     }
 
     /** What consumers need, and no free text: the reference stays out of the event stream. */
-    private String eventPayload(Transfer transfer) {
+    private String eventPayload(Transfer transfer, Decision decision) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("transferId", transfer.id().toString());
         payload.put("status", transfer.status().name());
@@ -179,6 +286,9 @@ public final class TransferService {
         payload.put("amountMinor", transfer.amountMinor());
         payload.put("currency", transfer.currency());
         payload.put("createdAt", DateTimeFormatter.ISO_INSTANT.format(transfer.createdAt().toInstant()));
+        payload.put("fraudRuleset", decision.rulesetVersion());
+        payload.put("fraudOutcome", decision.outcome().name());
+        payload.put("fraudReasons", decision.reasons().stream().map(Enum::name).toList());
         try {
             return json.writeValueAsString(payload);
         } catch (JsonProcessingException e) {
