@@ -17,6 +17,7 @@ import io.paymentslab.money.TransferAmount;
 import io.paymentslab.outbox.OutboxWriter;
 import io.paymentslab.payments.AccountNotVisibleException;
 import io.paymentslab.payments.Idempotency;
+import io.paymentslab.payments.IdempotencyKeyExpiredException;
 import io.paymentslab.payments.IdempotencyKeyReusedException;
 import io.paymentslab.payments.InvalidStateTransitionException;
 import io.paymentslab.payments.RequestFingerprint;
@@ -168,6 +169,8 @@ public final class HttpApi {
         http.exception(ApiException.class, (e, request, response) -> problem(response, e, null));
         http.exception(IdempotencyKeyReusedException.class,
                 (e, request, response) -> problem(response, ApiException.idempotencyKeyReused(), null));
+        http.exception(IdempotencyKeyExpiredException.class,
+                (e, request, response) -> problem(response, ApiException.idempotencyKeyExpired(e.getMessage(), e.location()), null));
         http.exception(RequestInProgressException.class,
                 (e, request, response) -> problem(response, ApiException.requestInProgress(), null));
         http.exception(AccountNotVisibleException.class,
@@ -290,7 +293,7 @@ public final class HttpApi {
         Idempotency.Result result = idempotency.execute(
                 new Idempotency.Request(caller.id(), OPEN_ACCOUNT, key, fingerprint),
                 tx -> {
-                    AccountView account = accountOpening.open(tx, caller.id(), currency);
+                    AccountView account = accountOpening.open(tx, caller.id(), currency, key);
                     return new Idempotency.Completed(201, write(accountBody(account)), account.id());
                 });
         return respond(response, result);
@@ -317,7 +320,7 @@ public final class HttpApi {
                 tx -> {
                     PostedEntry posted;
                     try {
-                        posted = funding.fund(tx, accountId, TransferAmount.of(amount, currency));
+                        posted = funding.fund(tx, accountId, TransferAmount.of(amount, currency), caller.id(), key);
                     } catch (AccountNotFoundException missing) {
                         throw ApiException.notFound();
                     } catch (AccountNotActiveException inactive) {
@@ -564,6 +567,9 @@ public final class HttpApi {
         if (e.status() == 413) {
             // The body was not read. Closing stops Jetty from draining it (RFC 9110 §15.5.14).
             response.header("Connection", "close");
+        }
+        if (e.location() != null) {
+            response.header("Location", e.location());
         }
         response.body(write(e.problem(correlationId)));
     }

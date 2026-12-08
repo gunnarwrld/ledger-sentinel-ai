@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.jooq.DSLContext;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 
 /**
@@ -58,6 +59,14 @@ public final class TransferService {
      * @throws AccountNotVisibleException if the caller doesn't own the source or the destination doesn't exist
      */
     public Transfer create(DSLContext tx, TransferCommand command) {
+        // After the snapshot is purged the payment row is still here. Refuse before any write.
+        UUID existing = tx.select(PAYMENTS.ID).from(PAYMENTS)
+                .where(PAYMENTS.CALLER_ID.eq(command.callerId()))
+                .and(PAYMENTS.IDEMPOTENCY_KEY.eq(command.idempotencyKey()))
+                .fetchOne(PAYMENTS.ID);
+        if (existing != null) {
+            throw IdempotencyKeyExpiredException.transfer(existing);
+        }
         // Plain reads, no locks: ownership never changes and accounts are never deleted.
         if (accounts.findOwned(tx, command.callerId(), command.source()).isEmpty()
                 || !accounts.exists(tx, command.destination())) {
@@ -78,20 +87,35 @@ public final class TransferService {
             declineReason = DeclineReason.ACCOUNT_NOT_ACTIVE;
         }
 
-        PaymentsRecord payment = tx.insertInto(PAYMENTS)
-                .set(PAYMENTS.ID, UUID.randomUUID())
-                .set(PAYMENTS.CALLER_ID, command.callerId())
-                .set(PAYMENTS.IDEMPOTENCY_KEY, command.idempotencyKey())
-                .set(PAYMENTS.SOURCE_ACCOUNT_ID, command.source())
-                .set(PAYMENTS.DEST_ACCOUNT_ID, command.destination())
-                .set(PAYMENTS.CURRENCY, command.amount().money().currency().getCurrencyCode())
-                .set(PAYMENTS.AMOUNT_MINOR, command.amount().money().minor())
-                .set(PAYMENTS.REFERENCE, command.reference())
-                .set(PAYMENTS.STATUS, status.name())
-                .set(PAYMENTS.DECLINE_REASON, declineReason == null ? null : declineReason.name())
-                .set(PAYMENTS.JOURNAL_ENTRY_ID, entryId)
-                .returning()
-                .fetchSingle();
+        tx.execute("SAVEPOINT payment_backstop");
+        PaymentsRecord payment;
+        try {
+            payment = tx.insertInto(PAYMENTS)
+                    .set(PAYMENTS.ID, UUID.randomUUID())
+                    .set(PAYMENTS.CALLER_ID, command.callerId())
+                    .set(PAYMENTS.IDEMPOTENCY_KEY, command.idempotencyKey())
+                    .set(PAYMENTS.SOURCE_ACCOUNT_ID, command.source())
+                    .set(PAYMENTS.DEST_ACCOUNT_ID, command.destination())
+                    .set(PAYMENTS.CURRENCY, command.amount().money().currency().getCurrencyCode())
+                    .set(PAYMENTS.AMOUNT_MINOR, command.amount().money().minor())
+                    .set(PAYMENTS.REFERENCE, command.reference())
+                    .set(PAYMENTS.STATUS, status.name())
+                    .set(PAYMENTS.DECLINE_REASON, declineReason == null ? null : declineReason.name())
+                    .set(PAYMENTS.JOURNAL_ENTRY_ID, entryId)
+                    .returning()
+                    .fetchSingle();
+        } catch (DataAccessException e) {
+            if (!UniqueViolation.matches(e, "payments_one_per_key")) {
+                throw e;
+            }
+            tx.execute("ROLLBACK TO SAVEPOINT payment_backstop");
+            UUID id = tx.select(PAYMENTS.ID).from(PAYMENTS)
+                    .where(PAYMENTS.CALLER_ID.eq(command.callerId()))
+                    .and(PAYMENTS.IDEMPOTENCY_KEY.eq(command.idempotencyKey()))
+                    .fetchOne(PAYMENTS.ID);
+            throw IdempotencyKeyExpiredException.transfer(id);
+        }
+        tx.execute("RELEASE SAVEPOINT payment_backstop");
         Transfer transfer = toTransfer(payment);
         outbox.append(tx, "transfer", transfer.id(),
                 status == PaymentStatus.POSTED ? "transfer.posted" : "transfer.declined", eventPayload(transfer));

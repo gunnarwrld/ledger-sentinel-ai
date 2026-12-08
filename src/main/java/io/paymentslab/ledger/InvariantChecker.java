@@ -46,7 +46,13 @@ public final class InvariantChecker {
                     WHERE NOT allow_negative AND balance_minor < 0"""),
             new Check("I9", "append-only trigger missing or disabled", missingTriggers(
                     "journal_entries_append_only", "journal_entries_no_truncate",
-                    "postings_append_only", "postings_no_truncate")),
+                    "postings_append_only", "postings_no_truncate",
+                    "fundings_append_only", "fundings_no_truncate")),
+            new Check("I11", "FUNDING entry without exactly one fundings row", """
+                    SELECT e.id::text
+                    FROM journal_entries e
+                    WHERE e.kind = 'FUNDING'
+                      AND (SELECT count(*) FROM fundings f WHERE f.journal_entry_id = e.id) <> 1"""),
             // A balanced reversal for the wrong amount passes every check above. The two EXCEPT ALLs
             // compare the multisets of (account, amount) in both directions.
             new Check("I9", "reversal doesn't mirror the entry it reverses", """

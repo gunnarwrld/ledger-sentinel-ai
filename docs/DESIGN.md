@@ -242,7 +242,7 @@ decline, not a constraint-violation 500).
 | I8 | **No overdraft:** CUSTOMER balance ≥ 0 at every commit | check under row lock | `CHECK (allow_negative OR balance_minor >= 0)` | concurrency |
 | I9 | Journal is append-only; a correction is one REVERSAL entry per original | service | UPDATE/DELETE triggers; `UNIQUE (reverses_id)`; Phase 5 privileges | integration |
 | I10 | Payment, entry, postings, balances, outbox event and idempotency record commit together or not at all | one tx | — | fault injection |
-| I11 | Per (caller, operation, key): at most one business effect; same payload → identical response; different payload → 422 | protocol §6 | PK on `idempotency_keys`; `UNIQUE (caller_id, idempotency_key)` on `payments` | concurrency |
+| I11 | Per (caller, operation, key): at most one business effect; same payload → identical response; different payload → 422 | protocol §6 | PK on `idempotency_keys`; `UNIQUE (caller_id, idempotency_key)` on `payments`; `UNIQUE (operator_id, idempotency_key)` on `fundings`; `UNIQUE (owner_id, opening_idempotency_key)` on `accounts` | concurrency |
 | I12 | Payments only follow allowed transitions; DECLINED/REVIEW_REQUIRED never move money | state machine | CHECKs | unit + integration |
 | I13 | Each committed state change has exactly one outbox event; delivery is at-least-once; consumers dedupe by `event_id` | — | `UNIQUE (event_id)` | Phase 3 crash tests |
 | I14 | A velocity counter counts each (caller, key) attempt at most once | Lua `ZADD NX` | — | Phase 4 |
@@ -279,7 +279,7 @@ index until the first transaction commits or rolls back. That wait *is* the "in 
 | Validation / auth / not-found errors | Not stored (no business decision was made); retrying is deterministic |
 | Business outcomes (POSTED, DECLINED, REVIEW_REQUIRED) | Stored and replayed |
 | Same key, different caller or operation | Independent; no collision |
-| Expiration | Response snapshots kept 7 days (configurable; purge job in Phase 5). Afterwards a transfer key still cannot create a second payment because of `UNIQUE (caller_id, idempotency_key)` on `payments`; the API returns `409 IDEMPOTENCY_KEY_EXPIRED` with the payment's URL |
+| Expiration | Response snapshots kept 7 days. `purge-idempotency` deletes expired snapshots in batches (schedule it by cron; a Kubernetes CronJob is Phase 6). Afterwards a transfer, funding or account opening cannot be repeated: `payments`, `fundings` and `accounts.opening_idempotency_key` keep uniqueness forever. The API returns `409 IDEMPOTENCY_KEY_EXPIRED`. Transfers and accounts also send `Location` (`/v1/transfers/{id}`, `/v1/accounts/{id}`). Fundings name the journal entry id in `detail` |
 
 **Internal retries:** the whole transaction is retried on `40P01` (deadlock), `40001` (serialization)
 and `55P03` *at the account-lock step* (contention). At most 3 attempts, with exponential backoff
