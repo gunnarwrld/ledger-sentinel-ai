@@ -30,6 +30,7 @@ import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.HealthService;
 import io.paymentslab.platform.TxRunner;
 import java.io.UncheckedIOException;
+import java.sql.SQLTransientConnectionException;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -156,6 +157,12 @@ public final class HttpApi {
             problem(response, ApiException.contention(), null);
         });
         http.exception(Exception.class, (e, request, response) -> {
+            if (isAcquireTimeout(e)) {
+                // Hikari waited 1 s for a connection and gave up. Overload, not a bug, and nothing committed.
+                log.warn("database connection unavailable");
+                problem(response, ApiException.dependencyUnavailable(), null);
+                return;
+            }
             // The client gets an id, never the exception: its message can hold SQL or data.
             String correlationId = UUID.randomUUID().toString();
             log.error("unhandled error, correlationId={}", correlationId, e);
@@ -467,6 +474,16 @@ public final class HttpApi {
             response.header("Idempotent-Replayed", "true");
         }
         return result.body();
+    }
+
+    /** Hikari's acquire timeout: the pool is exhausted, or PostgreSQL did not answer in time. */
+    private static boolean isAcquireTimeout(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLTransientConnectionException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void problem(Response response, ApiException e, String correlationId) {

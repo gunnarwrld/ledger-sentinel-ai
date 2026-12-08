@@ -78,9 +78,6 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - A customer can learn whether an account id exists by sending a transfer to it (T25, accepted: ids are
   random UUIDs).
 - No fraud screening yet; the slot is marked in `TransferService` (Phase 4).
-- If the connection pool is exhausted (Hikari waits 1 s), the request fails with a generic 500 instead
-  of `503 DEPENDENCY_UNAVAILABLE`. Duplicates hold a connection while they wait (ADR 0007), so a burst of
-  duplicates larger than the pool can reach this. Fix in 2d or Phase 5.
 - Every funding locks the SYSTEM account first (its id sorts lowest), so fundings serialize on that
   row. Acceptable for an operator action; measure in Phase 6.
 - `LedgerModelSpec` runs one operation at a time; concurrency is covered by the concurrency specs, not
@@ -111,6 +108,19 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2026-12-08 · Pool exhaustion returns 503 DEPENDENCY_UNAVAILABLE
+
+Requested in GitHub issue #8. Hikari's 1 s acquire timeout (the pool is exhausted, or PostgreSQL
+didn't answer) was a generic 500. It is now `503 DEPENDENCY_UNAVAILABLE` with `Retry-After: 1`.
+Other SQL failures stay 500. A transfer that was only waiting still posts once a connection is free,
+and a duplicate of that transfer replays.
+
+- **Red:** `./gradlew integrationTest --tests '*PoolExhaustionApiSpec'` → 1 failed.
+  `response.statusCode() == 503` was 500. BUILD FAILED in 28 s.
+- **Green:** `./gradlew integrationTest --tests '*PoolExhaustionApiSpec' --tests '*ErrorResponsesApiSpec'`
+  → `PoolExhaustionApiSpec` passed; `ErrorResponsesApiSpec` 3 passed (unknown routes still 404, an
+  unexpected SQL error still 500 with a correlation id). BUILD SUCCESSFUL in 10 s.
 
 ### 2026-11-04 · MIT license (student's decision)
 
