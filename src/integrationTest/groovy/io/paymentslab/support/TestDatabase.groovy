@@ -1,6 +1,7 @@
 package io.paymentslab.support
 
 import com.zaxxer.hikari.HikariDataSource
+import io.paymentslab.fraud.FraudLimits
 import io.paymentslab.platform.AppConfig
 import io.paymentslab.platform.DbRoles
 import org.jooq.Configuration
@@ -12,7 +13,7 @@ import org.jooq.impl.DSL
 /** A database owned by one spec (or one feature). Closing it drops the database. */
 final class TestDatabase implements AutoCloseable {
 
-    /** The API only talks to Redis in /health/ready, so API specs point it at a closed port. */
+    /** For configs that never post a transfer (privilege-check specs): Redis is only read lazily. */
     private static final String UNUSED_REDIS = "redis://127.0.0.1:1"
 
     final String name
@@ -37,10 +38,15 @@ final class TestDatabase implements AutoCloseable {
         dsl.transactionResult({ Configuration configuration -> work(DSL.using(configuration)) } as TransactionalCallable<T>)
     }
 
-    /** Config for starting the whole app (same wiring as Main) on this database and an ephemeral port. */
+    /** Config for starting the whole app (same wiring as Main) on this database, shared Redis, and an ephemeral port. */
     AppConfig appConfig(int poolSize = 4) {
-        new AppConfig("127.0.0.1", 0, jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, poolSize, UNUSED_REDIS,
-                username, password, false)
+        appConfig(poolSize, TestDatabases.redisUrl(), FraudLimits.defaults())
+    }
+
+    /** Same database, with an explicit Redis and fraud thresholds (outage and rule specs). */
+    AppConfig appConfig(int poolSize, String redisUrl, FraudLimits limits) {
+        new AppConfig("127.0.0.1", 0, jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, poolSize, redisUrl,
+                username, password, false, false, limits)
     }
 
     /** The container superuser, which owns the tables. Used to prove serve rejects that user. */
@@ -51,7 +57,7 @@ final class TestDatabase implements AutoCloseable {
 
     /** Like {@link #appConfig}, with the outbox worker that {@code serve} runs by default (ADR 0012). */
     AppConfig appConfigWithOutbox() {
-        new AppConfig("127.0.0.1", 0, jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, 4, UNUSED_REDIS,
+        new AppConfig("127.0.0.1", 0, jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, 4, TestDatabases.redisUrl(),
                 username, password, false, true)
     }
 

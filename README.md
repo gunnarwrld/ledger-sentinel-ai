@@ -14,9 +14,13 @@ applies each event once. That is at-least-once delivery, not exactly-once. Crash
 covered by `scripts/outbox-crash.sh`. `serve` runs the relay and consumer (`OUTBOX_RELAY_ENABLED=false`
 turns them off).
 
-**Planned, not built yet:** deterministic fraud screening (Phase 4), operations and security
-hardening (Phase 5), benchmarks and local Kubernetes (Phase 6).
-Nothing here uses AI or machine learning yet: the planned fraud rules are deterministic and ML is deferred.
+**Phase 4 is in the tree:** deterministic fraud rules (`APPROVE`, `REVIEW`, `DECLINE`) with a Redis
+sliding-window velocity counter, decisions stored on the payment, and operator review. See
+[docs/fraud-rules.md](docs/fraud-rules.md) and [ADR 0013](docs/adr/0013-redis-outage-routes-velocity-to-review.md).
+
+**Planned, not built yet:** operations and security hardening (Phase 5), benchmarks and local
+Kubernetes (Phase 6). The fraud rules are deterministic. A later learned model is described in
+`docs/fraud-rules.md` and is not built.
 
 [PROGRESS.md](PROGRESS.md) has what is implemented and verified, with the evidence, and says who wrote
 and decided what.

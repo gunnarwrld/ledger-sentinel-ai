@@ -1,5 +1,6 @@
 package io.paymentslab.support
 
+import io.paymentslab.fraud.FraudLimits
 import io.paymentslab.platform.AppConfig
 import io.paymentslab.platform.DbRoles
 import java.sql.DriverManager
@@ -38,6 +39,8 @@ final class TestContainers {
                 "redis://${redis.host}:${redis.getMappedPort(REDIS_PORT)}".toString(),
                 postgres.username,
                 postgres.password,
-                false)
+                false,
+                false,
+                FraudLimits.defaults())
     }
 }
