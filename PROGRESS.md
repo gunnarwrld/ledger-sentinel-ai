@@ -85,12 +85,9 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   row. Acceptable for an operator action; measure in Phase 6.
 - `LedgerModelSpec` runs one operation at a time; concurrency is covered by the concurrency specs, not
   the model. A seed replays exactly only with the same generator code. The spec adds about 40 s to the suite.
-- Idempotency snapshots record a 7-day expiry, but nothing purges them yet (Phase 5). Request bodies
-  have no size limit yet (Phase 5, T16). `TxRunner` retries aren't logged or counted (metrics in Phase 5).
+- Idempotency snapshots record a 7-day expiry, but nothing purges them yet (Phase 5). `TxRunner` retries aren't logged or counted (metrics in Phase 5).
 - Account reads are owner-only, operators included, as the contract says. Revisit if operator tooling
   needs to read balances.
-- Only `Exception`s reach the problem+json handler. An `Error` (for example `StackOverflowError`)
-  would get Jetty's default error page, which may include a stack trace. Not checked yet; Phase 5.
 - Concurrency is proven at the service level only so far (two threads per direction on two
   accounts). The API-level specs (duplicates, overdraft races, hot account) come in Slice 2d.
 - A reversal the receiver can't cover leaves no record anywhere (ADR 0010): tracking such cases needs a
@@ -111,6 +108,16 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2026-12-08 · Request body limits and `Error`s (issue #11)
+
+Specified in GitHub issue #11. POST bodies are limited from `Content-Length` before the body is read, and `Error`s that Spark does not catch become the generic 500.
+
+- `HttpApi` rejects a POST under `/v1` whose `Content-Length` is missing (`411 LENGTH_REQUIRED`) or above 16 KiB (`413 CONTENT_TOO_LARGE`, `Connection: close`). The check runs before authentication and never reads the stream, so Spark does not buffer the body. A body of exactly 16 KiB is still parsed.
+- Every route and both `/v1` filters run inside a wrapper that turns `StackOverflowError`, `LinkageError` and `AssertionError` into `IllegalStateException`, which the existing `Exception` mapper logs under a correlation id and answers as problem+json `INTERNAL`. `OutOfMemoryError` and every other `VirtualMachineError` are not caught: wrapping them can hide a JVM that can no longer build a response.
+- Header size is left at Jetty 9.4's default (an oversized header is 431). Spark's embedded server makes `HttpConfiguration` awkward to reach (ADR 0001).
+- Contract: `LENGTH_REQUIRED` and `CONTENT_TOO_LARGE` are on `Problem.code`, and the four implemented POST operations document 411 and 413. T10 and T16 in the threat model, and the test matrix, record the specs.
+- **Verified:** `./gradlew check` → BUILD SUCCESSFUL in 1 min 1 s. `test` 198 run / 0 failed / 0 skipped; `integrationTest` 351 run / 0 failed / 0 skipped. New `ErrorResponsesApiSpec` features: 413 stores nothing, chunked POST is 411, exactly 16 KiB is 400 rather than 413, and a `StackOverflowError` at `transfer.before-commit` is a generic 500 whose body has no stack text while the log has the error under the correlation id. `OpenApiContractSpec` passed. Removing the wrapper from `POST /v1/transfers` made that `StackOverflowError` feature fail; the wrapper was put back before the green run above.
 
 ### 2026-11-04 · MIT license (student's decision)
 
