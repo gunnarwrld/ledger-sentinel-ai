@@ -6,7 +6,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 
 | Area | Status |
 |---|---|
-| Design proposal (`docs/DESIGN.md`) | D1–D4, D7, D8, D9, D11 decided; D5, D6 and D10 open |
+| Design proposal (`docs/DESIGN.md`) | D1–D4, D7, D8, D9, D10, D11 decided; D5 and D6 open |
 | Phase 2 plan (`docs/phase-2-plan.md`) | Approved by the student (2026-10-29) |
 | Phase 1: skeleton, PostgreSQL 18, health, Money, config, OpenAPI v0, threat model, ADRs, test matrix | **VERIFIED** (2026-10-29) |
 | Phase 2, Slice 2a: ledger core (journal, guards, LedgerService, InvariantChecker) | **VERIFIED** (2026-10-29) |
@@ -16,7 +16,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 | Phase 2, Slice 2e: reversals (D7, ADR 0010), I9 mirror check, `reversed_by` | **VERIFIED** (2026-11-03) |
 | Phase 2, Slice 2f: model-based runs (50 seeds × 200 operations through the API) | **VERIFIED** (2026-11-03) |
 | **Phase 2 overall** | **VERIFIED**; waiting for the student's review |
-| Phase 3: outbox, recovery demos | PLANNED |
+| Phase 3: outbox relay, idempotent consumer, crash demos | **VERIFIED** (2026-12-08) |
 | Phase 4: fraud rules, Redis velocity | PLANNED |
 | Phase 5: ops and security | PLANNED |
 | Phase 6: benchmarks, Kubernetes | PLANNED |
@@ -61,7 +61,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
    - The reversing operator is recorded on the payment (`reversed_by`, V6).
    - No jqwik: a seeded generator with step-level checks instead (DESIGN §11).
 4. **Fill in the "can explain?" column** of the authorship table below.
-5. **Decide D10** (Phase 3 transport: Redis Stream or an in-process queue) before Phase 3 starts.
+5. **D10** is recorded in ADR 0011 (in-process queue). Your own rationale is still pending. A Redis Stream can replace `OutboxTransport` later.
 
 ## Current known gaps
 
@@ -72,9 +72,10 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   collected as logs, such as a Kubernetes Job. A `--key-file` option is planned for Phase 5 (T24).
 - Statements don't return `Entry.transferId` yet (the ledger can't read payments; the API would need a
   second lookup).
-- `InvariantChecker` covers the ledger only. Nothing yet re-checks that a POSTED payment's entry moves
-  exactly its amount between its two accounts (the DB only ensures the entry exists). Add with the
-  Phase 3 recovery checks.
+- `InvariantChecker` now also checks I12: a POSTED or REVERSED payment's entry has two postings that
+  move exactly the payment's amount from source to destination. It still does not check that every
+  POSTED payment has been delivered; that would fail every spec that does not run the relay.
+  `OutboxCrashSpec` checks delivery and a single consumer effect after recovery.
 - A customer can learn whether an account id exists by sending a transfer to it (T25, accepted: ids are
   random UUIDs).
 - No fraud screening yet; the slot is marked in `TransferService` (Phase 4).
@@ -111,6 +112,34 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2026-12-08 · Phase 3: outbox relay, consumer, crash demos (issue #6)
+
+D10 is an in-process queue (ADR 0011). The student's own rationale is still pending. A Redis Stream
+can replace `OutboxTransport` later; the outbox tables would not change. Delivery is at-least-once.
+The consumer dedupes by `event_id`. This is not exactly-once.
+
+**What was built**
+- V7: `processed_events`, `event_deliveries`, `consumer_effects`.
+- `OutboxRelay` locks up to 100 due rows with `FOR UPDATE SKIP LOCKED`, publishes, then marks
+  `PUBLISHED`. A transport failure sets `available_at` to `min(2^attempts seconds, 5 minutes)` ±20%
+  and marks the row `DEAD` after 8 attempts. Each pass logs backlog, oldest pending age, and the
+  dead count (`OutboxRelay.snapshot`).
+- `OutboxConsumer` records every handoff, then inserts `processed_events` with `ON CONFLICT DO NOTHING`
+  in the same transaction as the effect.
+- `InvariantChecker` reports a POSTED or REVERSED payment whose entry does not move exactly its amount (I12).
+- `scripts/outbox-crash.sh` reaches C1–C5 and sends `kill -9`. `OutboxCrashSpec` runs that script.
+
+**Verification**
+- First full `./gradlew test integrationTest`: `test` 206 run / 0 failed / 0 skipped. `integrationTest`
+  359 run / 1 failed / 0 skipped. The failure was `OutboxCrashSpec` C3: with `set -e`, the script
+  treated the killed child as a failed command and exited before printing that the kill had happened.
+  The other integration specs in that run passed, including `TransferApiSpec` and `ReversalApiSpec`,
+  which run the new I12 check on real payments.
+- After the script ignores that kill status: `./gradlew integrationTest --tests io.paymentslab.outbox.OutboxCrashSpec`
+  → 8 run / 0 failed / 0 skipped, BUILD SUCCESSFUL in 12 s. C1–C5 each die under `kill -9`. C1 leaves
+  nothing. C2 leaves the committed row. C3–C5 recover to one consumer effect. C4 and C5 also show a
+  second delivery in the in-process faults (the queue is still alive there; `kill -9` drops it).
 
 ### 2026-11-04 · MIT license (student's decision)
 
@@ -638,7 +667,7 @@ own rationale.
 | D7 | Reversal of spent funds | 0010 | Claude | Decline; operator-only; reversals may post to FROZEN (not CLOSED) accounts | **Student, 2026-11-03: decline; FROZEN allowed** | *(pending: explain-back)* |
 | D8 | Posting sign convention | 0005 | Claude | Signed amounts, credit positive | **Student, 2026-10-29: signed amounts** | "Signed amounts directly express balance changes and make the balancing rule simple: all postings for an entry must sum to zero. A separate DEBIT/CREDIT column would require translating that direction into a sign when calculating balances." (2026-11-03) |
 | D9 | Auth timing | 0008 | Claude | Minimal API-key auth in Phase 2 | **Student, 2026-10-29: minimal auth in Phase 2** | *(pending: explain-back)* |
-| D10 | Phase 3 transport | — | Claude | Redis Stream | — | |
+| D10 | Phase 3 transport | 0011 | — | In-process queue. A broker would keep a handed-off message; this queue does not, and the outbox row is what `kill -9` recovers from | Recorded in ADR 0011 so Phase 3 could be built. Student's rationale still pending | |
 | D11 | PostgreSQL major version | 0003 | Claude | Move to 18 | **Student, 2026-10-29: switch to PG 18** | *(to write)* |
 | — | jOOQ codegen approach | 0002 | Claude | Generate from a real PostgreSQL container | — | |
 | — | Money representation | 0004 | Claude | `long` minor units, checked arithmetic | **Student, 2026-11-03: proposes to accept, pending final confirmation** | "A long stores cents exactly and keeps arithmetic simple for this single-currency system. double can introduce rounding errors; BigDecimal is exact but adds scale and rounding-policy complexity we don't currently need. Checked arithmetic prevents silent overflow." (2026-11-03) |
@@ -651,7 +680,7 @@ Everything below was written by Claude. The last column is for the student's own
 | Item | Student can explain? |
 |---|---|
 | `docs/DESIGN.md`, threat model, test matrix | — |
-| ADRs 0001–0008 | — |
+| ADRs 0001–0008, ADR 0011 | — |
 | Build (`build.gradle.kts`, version catalog, codegen task, declared test inputs) | — |
 | `money` package and its specs | — |
 | V1 migration, `MigrationSpec`, `DatabaseVersionSpec`, `ComposeConsistencySpec` | — |
@@ -680,3 +709,5 @@ Everything below was written by Claude. The last column is for the student's own
 | `LedgerService.reverse`, `EntryKind.allowsPostingTo`, the I9 mirror check, `TransferService.reverse`, V6 `reversed_by`, the reversal route | — |
 | Slice 2e specs: `EntryKindSpec`, `ReversalApiSpec`, reversal features in `LedgerServiceSpec`, `InvariantCheckerSpec`, `TransferAtomicitySpec` | — |
 | Slice 2f: `LedgerModel`, `ModelRun`, `LedgerModelSpec`; the per-operation key and boundary features | — |
+| Phase 3: V7 consumer tables; `OutboxRelay`, `OutboxConsumer`, `InProcessOutboxQueue`, `CrashDemo`; I12 amount check; `scripts/outbox-crash.sh` | — |
+| Phase 3 specs: `OutboxBackoffSpec`, `OutboxRelaySpec`, `OutboxCrashSpec` | — |

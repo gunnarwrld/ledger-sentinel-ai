@@ -111,6 +111,29 @@ class InvariantCheckerSpec extends Specification {
         found[0].detail().contains(wrong.toString())
     }
 
+    def "reports a posted payment whose entry does not move exactly its amount (I12)"() {
+        given:
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, alice, TransferAmount.of(50_00, EUR)) }
+        def entry = db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 20_00)) }.entryId()
+        def owner = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice)
+        def payment = UUID.randomUUID()
+        db.dsl.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
+                currency, amount_minor, status, journal_entry_id)
+                VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 2000, 'POSTED', ?::uuid)""",
+                payment, owner, "idem-$payment".toString(), alice, bob, entry)
+
+        expect: "the matching amount is clean"
+        !invariants.check(db.dsl).any { it.invariant() == "I12" }
+
+        when: "the payment claims a different amount from the one its entry posted"
+        db.dsl.execute("UPDATE payments SET amount_minor = 1900 WHERE id = ?::uuid", payment)
+
+        then:
+        def found = invariants.check(db.dsl)
+        found*.invariant() == ["I12"]
+        found[0].detail().contains(payment.toString())
+    }
+
     private static JournalEntryRequest transfer(UUID from, UUID to, long minor) {
         new JournalEntryRequest(EntryKind.TRANSFER, EUR, null, [
                 new Posting(from, Money.of(-minor, EUR)),

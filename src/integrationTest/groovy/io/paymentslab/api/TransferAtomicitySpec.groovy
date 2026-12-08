@@ -20,8 +20,8 @@ import spock.lang.Specification
 
 /**
  * Invariant I10 and crash point C1: payment, entry, postings, balances, outbox event and idempotency
- * record commit together or not at all. The fault is injected in-process (DESIGN R6: a real kill -9
- * comes in Phase 3).
+ * record commit together or not at all. The fault here is in-process. `OutboxCrashSpec` runs the
+ * same crash points under `kill -9` (DESIGN R6).
  */
 class TransferAtomicitySpec extends Specification {
 

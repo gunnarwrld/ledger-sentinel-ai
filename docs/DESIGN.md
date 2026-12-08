@@ -118,7 +118,6 @@ flowchart LR
   pay --> pg
   outbox --> pg
   fraud -->|"velocity counters (advisory)"| redis[("Redis")]
-  outbox -.->|"Phase 3 relay (transport TBD)"| stream[("Redis Stream?")]
 ```
 
 | Package | Owns tables | Public surface | Notes |
@@ -127,7 +126,7 @@ flowchart LR
 | `ledger` | `accounts`, `journal_entries`, `postings` | `LedgerService.post(...)`, `lockForPosting(...)`, account queries | Knows nothing about payments or fraud |
 | `payments` | `payments`, `idempotency_keys` | `TransferService`, `PaymentStateMachine` | **Owns the transaction boundary** |
 | `fraud` | (Phase 4) `fraud_decisions` | `FraudScreen.screen(...) → Decision` | Pure rules + a `VelocityStore` port (Redis adapter) |
-| `outbox` | `outbox_events`, `processed_events` | `OutboxWriter.append(...)`, relay, consumer | |
+| `outbox` | `outbox_events`, `processed_events`, `event_deliveries`, `consumer_effects` | `OutboxWriter.append(...)`, `OutboxRelay`, `OutboxConsumer` | In-process queue (ADR 0011). At-least-once, not exactly-once |
 | `api` | `callers` (auth) | Spark routes only | The only package that imports Spark |
 | `platform` | — | `Database`, `TxRunner` (retry), `AppConfig`, `Clock` | |
 
@@ -500,11 +499,14 @@ Phase 5 adds two database roles: `payments_owner` (migrations) and `payments_app
 
 **Phase 3, outbox.** The relay polls `outbox_events WHERE status='PENDING' AND available_at <= now()
 ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED` (several relays can run safely), publishes, then marks
-the row `PUBLISHED` in a short transaction. On failure: `attempts++`,
-`available_at = now() + min(2^attempts s, 5 min) ± jitter`. After N attempts: `DEAD`, plus a metric
-and a log line. The consumer inserts `processed_events(event_id)` with `ON CONFLICT DO NOTHING` in the
-same transaction as its effect, then acknowledges the message. The transport is open (D10): a Redis
-Stream reuses existing infrastructure; an in-process queue is simpler but proves less.
+the row `PUBLISHED`. On failure: `attempts++`,
+`available_at = now() + min(2^attempts s, 5 min) ± jitter` (±20%). After 8 attempts: `DEAD`, plus a
+log line. Backlog, oldest age and the dead count are logged on each pass (`OutboxRelay.snapshot`).
+The consumer inserts `processed_events(event_id)` with `ON CONFLICT DO NOTHING` in the same
+transaction as its effect (`consumer_effects`), then acknowledges the message. `event_deliveries`
+counts every handoff, including redeliveries. The transport (D10, ADR 0011) is an in-process queue.
+A killed process loses that queue; rows still PENDING are published again. A Redis Stream could
+replace `OutboxTransport` later without changing the tables.
 
 Crash points to demonstrate (each has an in-process fault-injection test **and** a real `kill -9`
 script, because in-process injection still runs `finally` blocks and returns pool connections):
@@ -517,8 +519,10 @@ script, because in-process injection still runs `finally` blocks and returns poo
 | C4 after publish, before marking delivered | The relay republishes; the consumer dedupes by `event_id` |
 | C5 consumer: after its effect commits, before ack | Redelivered; the consumer dedupes |
 
-We will describe this as **at-least-once delivery with idempotent consumers**, never as end-to-end
-exactly-once. Event order across aggregates is not guaranteed.
+This is **at-least-once delivery with idempotent consumers**, never end-to-end exactly-once. Event
+order across aggregates is not guaranteed. The in-process queue dies with the process, so a crash
+after publish does not leave a durable copy outside PostgreSQL; the outbox row is the copy that
+survives, and the relay publishes it again.
 
 **Phase 4, fraud.** A pure, versioned rule set returns `APPROVE | REVIEW | DECLINE` plus the reason
 codes of every rule that fired; the most severe outcome wins. Candidate rules: amount ≥ review
@@ -591,10 +595,10 @@ exists before any POST endpoint ships.
 - [ ] Reversal creates a balancing entry, POSTED → REVERSED, and a second reversal is rejected
 
 ### Phase 3: recovery and events
-- [ ] Relay with SKIP LOCKED batching, exponential backoff with jitter, DEAD after N attempts; backlog and age are observable
-- [ ] Idempotent consumer with `processed_events`
-- [ ] Crash points C1–C5 each demonstrated (test + kill script); afterwards every committed payment has ≥ 1 delivery and exactly one consumer effect
-- [ ] Docs state at-least-once delivery, no exactly-once claim
+- [x] Relay with SKIP LOCKED batching, exponential backoff with jitter, DEAD after N attempts; backlog and age are observable
+- [x] Idempotent consumer with `processed_events`
+- [x] Crash points C1–C5 each demonstrated (test + kill script); afterwards every committed payment has ≥ 1 delivery and exactly one consumer effect
+- [x] Docs state at-least-once delivery, no exactly-once claim
 
 ### Phase 4: fraud screening
 - [ ] Explainable, versioned rules; decision and reason codes stored with the payment
@@ -673,7 +677,8 @@ against it; interviewers care more about your reasoning than about which option 
 **Decided (by the student):** D1 keep SparkJava (ADR 0001) · D2 single transaction
 (ADR 0007) · D3 ordered row locks (ADR 0006) · D8 signed amounts (ADR 0005) · D9 minimal auth in
 Phase 2 (ADR 0008) · D11 PostgreSQL 18 (ADR 0003), all 2026-10-29 · D4 201 + DECLINED (ADR 0009,
-2026-10-30) · D7 decline uncovered reversals, allow FROZEN accounts (ADR 0010, 2026-11-03). **Open:** D5, D6, D10.
+2026-10-30) · D7 decline uncovered reversals, allow FROZEN accounts (ADR 0010, 2026-11-03) · D10 in-process
+outbox queue (ADR 0011, 2026-12-08). **Open:** D5, D6.
 
 | # | Decision | Options | My recommendation | Question to answer yourself |
 |---|---|---|---|---|
@@ -686,5 +691,5 @@ Phase 2 (ADR 0008) · D11 PostgreSQL 18 (ADR 0003), all 2026-10-29 · D4 201 + D
 | D7 | Reversal when destination already spent the funds | Decline the reversal / allow negative | Decline; operator-only | Who carries the loss, and how is it handled? |
 | D8 | Posting sign convention | Signed amounts / DEBIT-CREDIT direction column | Signed, with the debit/credit mapping in an ADR | Can you explain a transfer in debit/credit terms? |
 | D9 | Auth timing | Minimal API-key auth in Phase 2 (deviates from your phase order) / defer to Phase 5 | Phase 2 | Why can't idempotency scoping trust an unauthenticated header? |
-| D10 | Phase 3 transport | Redis Stream / in-process queue | Redis Stream | What does a real broker boundary let you demonstrate? |
+| D10 | Phase 3 transport | Redis Stream / in-process queue | In-process queue (ADR 0011). A broker would keep a message that the process has already handed off; the queue does not, and the outbox row is what a kill recovers from | What does a real broker boundary let you demonstrate? |
 | D11 | PostgreSQL major (added after Slice 1.1) | Stay on 17 / move to 18 | Move to 18 before Phase 2: jOOQ 3.21 OSS warns that its only PostgreSQL dialect targets a newer server than 17.11 | What could go wrong if the SQL builder assumes features your server lacks? |

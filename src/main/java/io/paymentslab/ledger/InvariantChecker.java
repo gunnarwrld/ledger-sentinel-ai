@@ -10,7 +10,8 @@ import org.jooq.Record;
 /**
  * Re-checks the ledger invariants (DESIGN §5) with plain SQL, so the same queries can be pasted
  * into psql. Run after integration specs, property runs, load tests and crash demos. An empty
- * result means every check passed.
+ * result means every check passed. I12 checks that a payment which moved money names an entry
+ * that moves exactly its amount from its source to its destination.
  */
 public final class InvariantChecker {
 
@@ -60,7 +61,27 @@ public final class InvariantChecker {
                         UNION ALL
                         (SELECT account_id, amount_minor FROM postings WHERE journal_entry_id = r.id
                          EXCEPT ALL
-                         SELECT account_id, -amount_minor FROM postings WHERE journal_entry_id = r.reverses_id))"""));
+                         SELECT account_id, -amount_minor FROM postings WHERE journal_entry_id = r.reverses_id))"""),
+            // A balanced entry for a different amount still passes I5–I9. POSTED and REVERSED
+            // payments keep the original entry on journal_entry_id (the reversal is a second entry).
+            new Check("I12", "posted payment entry does not move exactly its amount", """
+                    SELECT p.id::text
+                    FROM payments p
+                    WHERE p.status IN ('POSTED', 'REVERSED')
+                      AND (
+                        (SELECT count(*) FROM postings g WHERE g.journal_entry_id = p.journal_entry_id) <> 2
+                        OR NOT EXISTS (
+                            SELECT 1 FROM postings s
+                            WHERE s.journal_entry_id = p.journal_entry_id
+                              AND s.account_id = p.source_account_id
+                              AND s.amount_minor = -p.amount_minor
+                              AND s.currency = p.currency)
+                        OR NOT EXISTS (
+                            SELECT 1 FROM postings d
+                            WHERE d.journal_entry_id = p.journal_entry_id
+                              AND d.account_id = p.dest_account_id
+                              AND d.amount_minor = p.amount_minor
+                              AND d.currency = p.currency))"""));
 
     public List<Violation> check(DSLContext db) {
         List<Violation> violations = new ArrayList<>();

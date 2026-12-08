@@ -110,6 +110,7 @@ tasks.withType<Test>().configureEach {
     // so editing either one reruns the specs instead of reporting UP-TO-DATE.
     inputs.file("docker-compose.yml").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("docs/api/openapi.yaml").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("scripts/outbox-crash.sh").withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging {
         events("passed", "skipped", "failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
