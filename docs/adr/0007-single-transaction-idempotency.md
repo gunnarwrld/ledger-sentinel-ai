@@ -23,8 +23,10 @@ request. The row stays uncommitted until the end of the transaction, so:
 - The response snapshot is written in the same commit as the money movement, so a response lost
   after commit is recovered by retrying.
 - Same key, different payload: `422 IDEMPOTENCY_KEY_REUSED`. Validation, auth and not-found errors are not stored.
-- Snapshots are kept 7 days; `UNIQUE (caller_id, idempotency_key)` on `payments` blocks a second
-  transfer forever (`409 IDEMPOTENCY_KEY_EXPIRED` after the snapshot is purged).
+- Snapshots are kept 7 days, then `purge-idempotency` deletes them. `UNIQUE (caller_id, idempotency_key)`
+  on `payments`, `UNIQUE (operator_id, idempotency_key)` on `fundings` and `UNIQUE (owner_id, opening_idempotency_key)`
+  on `accounts` block a second transfer, funding or account opening forever (`409 IDEMPOTENCY_KEY_EXPIRED`
+  after the snapshot is purged).
 - Redis is never consulted.
 
 ## Alternatives
@@ -38,6 +40,8 @@ request. The row stays uncommitted until the end of the transaction, so:
 ## Consequences
 
 - A duplicate holds a connection while it waits; `lock_timeout` bounds that.
+- Purging a snapshot does not free the key for another money movement. The permanent row answers
+  `409 IDEMPOTENCY_KEY_EXPIRED` (with `Location` when the resource has a URL) and the new claim rolls back.
 - If a step ever calls an external system, this ADR must be revisited (two-phase).
 
 ## Risk R3 retired, and implementation (Slice 2c, VERIFIED)

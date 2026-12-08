@@ -5,6 +5,7 @@ import static io.paymentslab.support.ApiClient.replayed
 
 import io.paymentslab.app.App
 import io.paymentslab.ledger.InvariantChecker
+import io.paymentslab.payments.IdempotencyPurge
 import io.paymentslab.payments.RequestFingerprint
 import io.paymentslab.support.ApiClient
 import io.paymentslab.support.CallerFixtures
@@ -292,6 +293,91 @@ class IdempotencyApiSpec extends Specification {
         balance(account) == 0
     }
 
+    def "after its snapshot is purged, a repeat of a funding gets 409 IDEMPOTENCY_KEY_EXPIRED and nothing moves"() {
+        given:
+        def account = newAccount()
+        def key = newKey()
+        def first = fund(operator, key, funding(account, 10_00))
+        def entryId = json(first).journalEntryId
+        expireAndPurge(key)
+
+        when:
+        def retry = fund(operator, key, funding(account, 10_00))
+
+        then:
+        first.statusCode() == 201
+        retry.statusCode() == 409
+        json(retry).code == "IDEMPOTENCY_KEY_EXPIRED"
+        json(retry).detail.contains(entryId)
+        retry.headers().firstValue("Location").isEmpty()
+        ContractSchemas.violations(json(retry), "Problem") == []
+        balance(account) == 10_00
+        fundingEntries(account) == 1
+    }
+
+    def "after its snapshot is purged, a repeat of a transfer gets 409 with Location and nothing moves"() {
+        given:
+        def source = newAccount()
+        fund(operator, newKey(), funding(source, 10_00))
+        def destination = LedgerFixtures.accountFor(db.dsl, bob.id)
+        def key = newKey()
+        def body = """{"sourceAccountId":"$source","destinationAccountId":"$destination","amountMinor":200,"currency":"EUR"}"""
+        def sent = api.post("/v1/transfers", alice.bearer, key, body)
+        expireAndPurge(key)
+
+        when:
+        def retry = api.post("/v1/transfers", alice.bearer, key, body)
+
+        then:
+        sent.statusCode() == 201
+        retry.statusCode() == 409
+        json(retry).code == "IDEMPOTENCY_KEY_EXPIRED"
+        retry.headers().firstValue("Location").orElse(null) == "/v1/transfers/${json(sent).id}"
+        json(retry).detail.contains("/v1/transfers/${json(sent).id}")
+        ContractSchemas.violations(json(retry), "Problem") == []
+        balance(source) == 8_00
+        balance(destination) == 2_00
+    }
+
+    def "after its snapshot is purged, a repeat of account opening gets 409 with Location and still one account"() {
+        given:
+        def key = newKey()
+        def opened = api.post("/v1/accounts", alice.bearer, key, '{"currency":"EUR"}')
+        def id = json(opened).id
+        expireAndPurge(key)
+
+        when:
+        def retry = api.post("/v1/accounts", alice.bearer, key, '{"currency":"EUR"}')
+
+        then:
+        opened.statusCode() == 201
+        retry.statusCode() == 409
+        json(retry).code == "IDEMPOTENCY_KEY_EXPIRED"
+        retry.headers().firstValue("Location").orElse(null) == "/v1/accounts/$id"
+        ContractSchemas.violations(json(retry), "Problem") == []
+        db.dsl.fetchValue("SELECT count(*) FROM accounts WHERE owner_id = ?::uuid AND opening_idempotency_key = ?",
+                alice.id, key) == 1
+    }
+
+    def "20 concurrent retries of an expired funding key all get 409 and one FUNDING entry"() {
+        given:
+        def account = newAccount()
+        def key = newKey()
+        assert fund(operator, key, funding(account, 4_00)).statusCode() == 201
+        expireAndPurge(key)
+
+        when:
+        def outcome = Concurrency.run(20) { fund(operator, key, funding(account, 4_00)) }
+        List<HttpResponse<String>> responses = outcome.results
+
+        then:
+        outcome.failures == []
+        responses*.statusCode().unique() == [409]
+        responses.collect { json(it).code }.unique() == ["IDEMPOTENCY_KEY_EXPIRED"]
+        balance(account) == 4_00
+        fundingEntries(account) == 1
+    }
+
     private HttpResponse<String> fund(TestCaller caller, String key, String body) {
         api.post("/v1/admin/fundings", caller.bearer, key, body)
     }
@@ -358,5 +444,17 @@ class IdempotencyApiSpec extends Specification {
 
     private static String newKey() {
         UUID.randomUUID().toString()
+    }
+
+    private void expireAndPurge(String key) {
+        db.dsl.execute("UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE idempotency_key = ?", key)
+        IdempotencyPurge.run(db.dsl, 50)
+    }
+
+    private long fundingEntries(UUID account) {
+        db.dsl.fetchValue("""
+                SELECT count(*) FROM postings p
+                JOIN journal_entries e ON e.id = p.journal_entry_id
+                WHERE p.account_id = ?::uuid AND e.kind = 'FUNDING' AND p.amount_minor > 0""", account) as long
     }
 }

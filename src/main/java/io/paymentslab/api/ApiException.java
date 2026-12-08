@@ -14,9 +14,10 @@ final class ApiException extends RuntimeException {
     private final String detail;
     private final List<Problem.FieldError> errors;
     private final Integer retryAfterSeconds;
+    private final String location;
 
     private ApiException(int status, String title, String code, String detail, List<Problem.FieldError> errors,
-                         Integer retryAfterSeconds) {
+                         Integer retryAfterSeconds, String location) {
         // No stack trace: these are expected outcomes, not bugs, and nobody reads one.
         super(code, null, false, false);
         this.status = status;
@@ -25,10 +26,11 @@ final class ApiException extends RuntimeException {
         this.detail = detail;
         this.errors = errors;
         this.retryAfterSeconds = retryAfterSeconds;
+        this.location = location;
     }
 
     private static ApiException of(int status, String title, String code, String detail) {
-        return new ApiException(status, title, code, detail, null, null);
+        return new ApiException(status, title, code, detail, null, null, null);
     }
 
     /** One body for every reason (no header, malformed, unknown key), so failures reveal nothing. */
@@ -47,7 +49,7 @@ final class ApiException extends RuntimeException {
 
     static ApiException validation(List<Problem.FieldError> errors) {
         return new ApiException(400, "Bad Request", "VALIDATION_FAILED", "Some parameters are invalid.",
-                List.copyOf(errors), null);
+                List.copyOf(errors), null, null);
     }
 
     static ApiException idempotencyKeyMissing() {
@@ -61,12 +63,17 @@ final class ApiException extends RuntimeException {
 
     static ApiException requestInProgress() {
         return new ApiException(409, "Conflict", "IDEMPOTENCY_REQUEST_IN_PROGRESS",
-                "A request with this Idempotency-Key is still in progress. Retry shortly.", null, 1);
+                "A request with this Idempotency-Key is still in progress. Retry shortly.", null, 1, null);
+    }
+
+    /** {@code location} is the {@code Location} header, or null for a funding (the entry id is in {@code detail}). */
+    static ApiException idempotencyKeyExpired(String detail, String location) {
+        return new ApiException(409, "Conflict", "IDEMPOTENCY_KEY_EXPIRED", detail, null, null, location);
     }
 
     static ApiException contention() {
         return new ApiException(503, "Service Unavailable", "CONTENTION_RETRY_EXHAUSTED",
-                "The accounts involved are busy. Nothing was changed; retry shortly.", null, 1);
+                "The accounts involved are busy. Nothing was changed; retry shortly.", null, 1, null);
     }
 
     static ApiException invalidAccountCombination(String detail) {
@@ -96,6 +103,11 @@ final class ApiException extends RuntimeException {
     /** Seconds for a Retry-After header, or null for none. */
     Integer retryAfterSeconds() {
         return retryAfterSeconds;
+    }
+
+    /** Value for a Location header, or null for none. */
+    String location() {
+        return location;
     }
 
     Problem problem(String correlationId) {

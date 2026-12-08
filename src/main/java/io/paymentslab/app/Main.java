@@ -1,5 +1,6 @@
 package io.paymentslab.app;
 
+import io.paymentslab.payments.IdempotencyPurge;
 import io.paymentslab.platform.AppConfig;
 import io.paymentslab.platform.Migrations;
 import java.util.List;
@@ -11,7 +12,7 @@ import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Entry point: {@code serve} (default), {@code migrate} or {@code create-caller}. */
+/** Entry point: {@code serve} (default), {@code migrate}, {@code create-caller} or {@code purge-idempotency}. */
 public final class Main {
 
     private static final Logger log = LoggerFactory.getLogger(Main.class);
@@ -25,8 +26,9 @@ public final class Main {
             case "serve" -> serve(config);
             case "migrate" -> migrate(config);
             case "create-caller" -> System.exit(createCaller(config, List.of(args).subList(1, args.length)));
+            case "purge-idempotency" -> purgeIdempotency(config);
             default -> {
-                System.err.println("usage: payments-lab [serve | migrate | create-caller --role CUSTOMER|OPERATOR --name NAME]");
+                System.err.println("usage: payments-lab [serve | migrate | purge-idempotency | create-caller --role CUSTOMER|OPERATOR --name NAME]");
                 System.exit(2);
             }
         }
@@ -47,6 +49,12 @@ public final class Main {
         MigrationInfo current = flyway.info().current();
         log.info("applied {} migration(s); schema now at version {}",
                 result.migrationsExecuted, current == null ? "none" : current.getVersion());
+    }
+
+    private static void purgeIdempotency(AppConfig config) {
+        try (CloseableDSLContext db = DSL.using(config.dbUrl(), config.dbUser(), config.dbPassword())) {
+            IdempotencyPurge.run(db, 500);
+        }
     }
 
     private static int createCaller(AppConfig config, List<String> args) {

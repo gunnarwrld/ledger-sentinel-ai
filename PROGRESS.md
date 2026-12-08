@@ -85,8 +85,9 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   row. Acceptable for an operator action; measure in Phase 6.
 - `LedgerModelSpec` runs one operation at a time; concurrency is covered by the concurrency specs, not
   the model. A seed replays exactly only with the same generator code. The spec adds about 40 s to the suite.
-- Idempotency snapshots record a 7-day expiry, but nothing purges them yet (Phase 5). Request bodies
-  have no size limit yet (Phase 5, T16). `TxRunner` retries aren't logged or counted (metrics in Phase 5).
+- Idempotency snapshots expire after 7 days and `purge-idempotency` deletes them (V7). Scheduling the
+  command (cron now, Kubernetes CronJob in Phase 6) is still open. Request bodies have no size limit
+  yet (Phase 5, T16). `TxRunner` retries aren't logged or counted (metrics in Phase 5).
 - Account reads are owner-only, operators included, as the contract says. Revisit if operator tooling
   needs to read balances.
 - Only `Exception`s reach the problem+json handler. An `Error` (for example `StackOverflowError`)
@@ -95,8 +96,9 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   accounts). The API-level specs (duplicates, overdraft races, hot account) come in Slice 2d.
 - A reversal the receiver can't cover leaves no record anywhere (ADR 0010): tracking such cases needs a
   dispute or case record, not in scope.
-- Fundings record their operator only in the 7-day idempotency snapshot; reversals record theirs on the
-  payment (`reversed_by`). A full audit trail is Phase 5 (T7).
+- Fundings record their operator, key, account and amount on an append-only `fundings` row (V7).
+  Reversals record theirs on the payment (`reversed_by`). Correlation ids and a fuller audit log are
+  still Phase 5 (T7).
 - Each entry costs three balance-trigger checks at commit (one per posting, one for the entry). Fine
   at this scale; measure in Phase 6.
 - The dev-only DB password default in `AppConfig` must become required outside local dev (Phase 5).
@@ -111,6 +113,20 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2026-12-08 · Idempotency expiry is safe to purge (issue #10)
+
+V7 adds an append-only `fundings` row (operator, key, account, amount) and
+`accounts.opening_idempotency_key`. Both are backfilled from snapshots that still exist.
+After `purge-idempotency` deletes an expired snapshot, a retry is `409 IDEMPOTENCY_KEY_EXPIRED`
+and does not move money again. Transfers and account opening also send `Location`. The TTL stays
+7 days; making it configurable (`IDEMPOTENCY_TTL_HOURS`) and scheduling the command are still open.
+
+**Verification:** `./gradlew test` BUILD SUCCESSFUL (198 run / 0 failed / 0 skipped).
+`./gradlew integrationTest` BUILD SUCCESSFUL in 57 s (356 run / 0 failed / 0 errors), including
+`IdempotencyApiSpec` (purged funding, transfer and account opening, plus 20 concurrent expired
+funding retries), `IdempotencyPurgeSpec` (batches, second run, 42501, V6→V7 backfill) and
+`InvariantCheckerSpec`.
 
 ### 2026-11-04 · MIT license (student's decision)
 

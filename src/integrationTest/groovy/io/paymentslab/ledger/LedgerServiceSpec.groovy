@@ -121,7 +121,14 @@ class LedgerServiceSpec extends Specification {
     def "a balance overflow is refused instead of wrapping"() {
         given: "an account funded to just below the largest long"
         def alice = customerAccount(db.dsl)
-        db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.FUNDING, SystemAccounts.FUNDING, alice, Long.MAX_VALUE - 5)) }
+        def posted = db.inTransaction { tx ->
+            ledger.post(tx, entry(EntryKind.FUNDING, SystemAccounts.FUNDING, alice, Long.MAX_VALUE - 5))
+        }
+        db.dsl.execute("""
+                INSERT INTO fundings (journal_entry_id, operator_id, idempotency_key, account_id, amount_minor)
+                SELECT ?::uuid, owner_id, ?, id, ?
+                FROM accounts WHERE id = ?::uuid""",
+                posted.entryId(), "overflow-${posted.entryId()}".toString(), Long.MAX_VALUE - 5, alice)
 
         when:
         db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.FUNDING, SystemAccounts.FUNDING, alice, 10)) }
