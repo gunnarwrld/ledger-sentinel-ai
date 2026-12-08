@@ -21,7 +21,7 @@ public final class Database implements AutoCloseable {
         hikari.setPassword(config.dbPassword());
         hikari.setMaximumPoolSize(config.dbPoolSize());
         // Fail fast: waiting longer than this for a connection means we are overloaded or the
-        // database is gone, and the caller should get a 503 rather than hang.
+        // database is gone. HttpApi maps that timeout to 503 DEPENDENCY_UNAVAILABLE.
         hikari.setConnectionTimeout(1_000);
         hikari.setValidationTimeout(500);
         // Start even if PostgreSQL is down; readiness reports it instead of the process dying.
