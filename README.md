@@ -59,8 +59,13 @@ containers and a real Jetty server. `./gradlew build` runs both.
 docker compose up -d --wait
 ```
 
+The Compose user `payments` is a superuser and owns the tables. It is only for migrations and
+`create-caller`. The API connects as `payments_app`, created by `docker/postgres-init/01-app-role.sql`.
+That script runs when the data directory is empty, so a volume created before this role existed needs
+`docker compose down -v` once (that deletes the local database).
+
 ```bash
-./gradlew run --args=migrate
+DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only ./gradlew run --args=migrate
 ```
 
 ```bash
@@ -75,7 +80,7 @@ Every `/v1` route needs an API key. Create a synthetic caller; the command print
 stores only a SHA-256 hash:
 
 ```bash
-./gradlew -q run --args="create-caller --role CUSTOMER --name alice"
+DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only ./gradlew -q run --args="create-caller --role CUSTOMER --name alice"
 ```
 
 Logs go to stderr, so stdout carries only the command's output. Don't run it where stdout is
@@ -107,7 +112,9 @@ are for local use only.
 | `HTTP_BIND_ADDRESS` | `127.0.0.1` | Set `0.0.0.0` inside containers |
 | `HTTP_PORT` | `8080` | `0` picks a free port |
 | `DB_URL` | `jdbc:postgresql://localhost:55432/payments` | |
-| `DB_USER` / `DB_PASSWORD` | `payments` / local-only value | Never logged |
+| `DB_USER` / `DB_PASSWORD` | `payments_app` / `payments-app-local-only` | Runtime connection. Never logged |
+| `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD` | same as `DB_USER` / `DB_PASSWORD` | `migrate` and `create-caller`. For Compose, `payments` and the Compose password |
+| `ALLOW_PRIVILEGED_DB_USER` | `false` | `serve` refuses a superuser or the owner of `journal_entries` unless this is `true` |
 | `DB_POOL_SIZE` | `10` | 1–100 |
 | `REDIS_URL` | `redis://localhost:56379` | |
 

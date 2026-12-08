@@ -1,6 +1,7 @@
 package io.paymentslab.support
 
 import com.zaxxer.hikari.HikariDataSource
+import io.paymentslab.platform.DbRoles
 import io.paymentslab.platform.Migrations
 import java.sql.DriverManager
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -63,6 +64,10 @@ final class TestDatabases {
     private static void start() {
         if (!POSTGRES.running) {
             POSTGRES.start()
+            // Cluster-wide, so one create covers every database this container copies.
+            DriverManager.getConnection(POSTGRES.jdbcUrl, POSTGRES.username, POSTGRES.password).withCloseable {
+                DbRoles.createAppRoleIfMissing(it)
+            }
         }
     }
 

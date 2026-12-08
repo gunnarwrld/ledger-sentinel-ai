@@ -18,7 +18,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 | **Phase 2 overall** | **VERIFIED**; waiting for the student's review |
 | Phase 3: outbox, recovery demos | PLANNED |
 | Phase 4: fraud rules, Redis velocity | PLANNED |
-| Phase 5: ops and security | PLANNED |
+| Phase 5: ops and security | PLANNED (runtime DB role **VERIFIED**, ADR 0011) |
 | Phase 6: benchmarks, Kubernetes | PLANNED |
 
 ### Phase 1 acceptance (DESIGN §12)
@@ -644,6 +644,25 @@ own rationale.
 | — | Money representation | 0004 | Claude | `long` minor units, checked arithmetic | **Student, 2026-11-03: proposes to accept, pending final confirmation** | "A long stores cents exactly and keeps arithmetic simple for this single-currency system. double can introduce rounding errors; BigDecimal is exact but adds scale and rounding-policy complexity we don't currently need. Checked arithmetic prevents silent overflow." (2026-11-03) |
 | — | License | — | Claude (asked, noting the student's `matchday-hub` uses MIT) | MIT | **Student, 2026-11-04: MIT** | *(none given)* |
 
+### 2026-12-08 · Runtime role `payments_app` (issue #9, ADR 0011)
+
+The API was connecting as Compose's `payments` user, a superuser and the owner of every ledger table,
+so it could disable the append-only triggers. V7 grants `payments_app` only the statements the
+application runs. The role is created outside Flyway. `serve` uses `DB_USER` (default `payments_app`)
+and refuses a superuser or the owner of `journal_entries` unless `ALLOW_PRIVILEGED_DB_USER=true`.
+`migrate` and `create-caller` use `DB_MIGRATION_USER`, falling back to `DB_USER`.
+
+**Green run:** `./gradlew build` → BUILD SUCCESSFUL in 1m 17s. `test` 200 run / 0 failed / 0 skipped;
+`integrationTest` 357 run / 0 failed / 0 skipped. `RuntimeRoleSpec`: the eight forbidden statements
+return SQLSTATE 42501 (`permission denied` or `must be owner`, not the append-only trigger); a
+funding, a transfer, a reversal and an account opening succeed as `payments_app` and
+`InvariantChecker` reports nothing; `serve` refuses the table owner and starts it when
+`ALLOW_PRIVILEGED_DB_USER=true`.
+
+A separate red run of `RuntimeRoleSpec` before the grants was not captured.
+
+**Compose smoke:** `docker compose up -d --wait`, then `migrate` with `DB_MIGRATION_USER=payments` applied 7 migrations (schema version 7). `serve` with the default `DB_USER` logged `dbUser=payments_app` and `dbPassword=***`, and `GET /health/ready` returned 200. `serve` with `DB_USER=payments` exited 1: `refusing to serve as database user payments`. `create-caller` with the migration user created a caller; the key was printed on stdout only.
+
 ## Authorship
 
 Everything below was written by Claude. The last column is for the student's own assessment.
@@ -680,3 +699,4 @@ Everything below was written by Claude. The last column is for the student's own
 | `LedgerService.reverse`, `EntryKind.allowsPostingTo`, the I9 mirror check, `TransferService.reverse`, V6 `reversed_by`, the reversal route | — |
 | Slice 2e specs: `EntryKindSpec`, `ReversalApiSpec`, reversal features in `LedgerServiceSpec`, `InvariantCheckerSpec`, `TransferAtomicitySpec` | — |
 | Slice 2f: `LedgerModel`, `ModelRun`, `LedgerModelSpec`; the per-operation key and boundary features | — |
+| Runtime role: V7 grants, `DbRoles`, `RuntimeDbUser`, `RuntimeRoleSpec`, ADR 0011 | — |
