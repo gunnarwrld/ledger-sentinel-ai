@@ -148,4 +148,17 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
 | A non-superuser login that serves before migrating stays pending while `journal_entries` is missing, and is refused once its own migration makes it the owner | `RuntimeRoleSpec` | integration | VERIFIED (local PostgreSQL 16) |
 
-Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.
+## Phase 3 (implemented)
+
+Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is end-to-end exactly-once.
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| D10: in-process queue behind `OutboxTransport` (ADR 0011) | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
+| Backoff: `2^attempts` seconds, cap 5 minutes, ±20% jitter | `OutboxBackoffSpec` | unit | VERIFIED |
+| SKIP LOCKED batch, exponential backoff, DEAD after 8 attempts; backlog, age and dead count logged | `OutboxRelaySpec` | integration | VERIFIED |
+| Consumer: `processed_events` with `ON CONFLICT DO NOTHING` in the same transaction as `consumer_effects`; redelivery does not repeat the effect | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
+| I12: a POSTED payment whose entry moved a different amount is reported; a matching payment is not | `InvariantCheckerSpec` | integration | VERIFIED |
+| C1–C5 in-process, and the same points under `kill -9` (`scripts/outbox-crash.sh`); after recovery every committed payment has ≥ 1 delivery and exactly one effect | `OutboxCrashSpec` | integration | VERIFIED |
+
+Phases 4–6 are listed in DESIGN §12 and get rows here when each phase starts.

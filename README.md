@@ -6,13 +6,15 @@ A Java 21 portfolio project: internal account-to-account transfers on a double-e
 idempotent APIs and safe concurrency. **Synthetic data only. Not a real payment system.** The code and
 docs use the working name `payments-lab`.
 
-**Built and verified (Phases 1 and 2 of 6):** the ledger core, API keys and account reads, idempotent
-account opening and fundings, transfers with concurrency proofs, operator reversals, and model-based
-runs (50 seeds × 200 random operations checked against a model). Transfers already write their events
-to an outbox table.
+**Built and verified (Phases 1–3 of 6):** the ledger core, API keys and account reads, idempotent account opening
+and fundings, transfers with concurrency proofs, operator reversals, model-based runs (50 seeds ×
+200 random operations checked against a model), and the outbox relay. Transfers write an event in
+the same transaction as the payment. A relay publishes those rows at least once; the consumer
+applies each event once. That is at-least-once delivery, not exactly-once. Crash points C1–C5 are
+covered by `scripts/outbox-crash.sh`.
 
-**Planned, not built yet:** the outbox relay and crash demos (Phase 3), deterministic fraud screening
-(Phase 4), operations and security hardening (Phase 5), benchmarks and local Kubernetes (Phase 6).
+**Planned, not built yet:** deterministic fraud screening (Phase 4), operations and security
+hardening (Phase 5), benchmarks and local Kubernetes (Phase 6).
 Nothing here uses AI or machine learning yet: the planned fraud rules are deterministic and ML is deferred.
 
 [PROGRESS.md](PROGRESS.md) has what is implemented and verified, with the evidence, and says who wrote
