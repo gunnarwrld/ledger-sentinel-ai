@@ -6,6 +6,7 @@ import io.paymentslab.platform.Database;
 import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.HealthService;
 import io.paymentslab.platform.RedisPinger;
+import io.paymentslab.platform.RuntimeDbUser;
 import java.util.List;
 
 /** Wires the application together. Main and the integration specs both start it through here. */
@@ -30,6 +31,7 @@ public final class App implements AutoCloseable {
         Database database = new Database(config);
         RedisPinger redis = new RedisPinger(config.redisUrl());
         try {
+            RuntimeDbUser.requireUnprivileged(database.dsl(), config.allowPrivilegedDbUser());
             HttpApi api = new HttpApi(config.httpBindAddress(), config.httpPort(),
                     new HealthService(database.dsl(), redis), database.dsl(), faults);
             api.start();

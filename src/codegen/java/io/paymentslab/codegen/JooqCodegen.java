@@ -1,6 +1,12 @@
 package io.paymentslab.codegen;
 
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.Map;
 import org.flywaydb.core.Flyway;
 import org.jooq.codegen.GenerationTool;
 import org.jooq.meta.jaxb.Configuration;
@@ -32,10 +38,14 @@ public final class JooqCodegen {
 
         try (PostgreSQLContainer postgres = new PostgreSQLContainer(image)) {
             postgres.start();
+            // V7 grants to this role. Keep the name and password in sync with DbRoles and
+            // docker/postgres-init/01-app-role.sql. CREATE ROLE cannot run inside a transaction.
+            createAppRole(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
 
             Flyway.configure()
                     .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
                     .locations("filesystem:" + migrations.toAbsolutePath())
+                    .placeholders(Map.of("appRole", "payments_app"))
                     .load()
                     .migrate();
 
@@ -59,6 +69,24 @@ public final class JooqCodegen {
                             .withTarget(new Target()
                                     .withPackageName("io.paymentslab.db")
                                     .withDirectory(outputDir.toAbsolutePath().toString()))));
+        }
+    }
+
+    private static void createAppRole(String url, String user, String password) throws Exception {
+        try (Connection connection = DriverManager.getConnection(url, user, password)) {
+            connection.setAutoCommit(true);
+            try (PreparedStatement exists = connection.prepareStatement(
+                    "SELECT 1 FROM pg_roles WHERE rolname = ?")) {
+                exists.setString(1, "payments_app");
+                try (ResultSet rows = exists.executeQuery()) {
+                    if (rows.next()) {
+                        return;
+                    }
+                }
+            }
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE ROLE payments_app LOGIN PASSWORD 'payments-app-local-only'");
+            }
         }
     }
 }
