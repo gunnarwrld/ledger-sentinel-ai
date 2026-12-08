@@ -111,6 +111,22 @@ class InvariantCheckerSpec extends Specification {
         found[0].detail().contains(wrong.toString())
     }
 
+    def "reports a FUNDING entry inserted with plain SQL and no fundings row"() {
+        given:
+        def entry = UUID.randomUUID()
+        db.inTransaction { tx ->
+            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'EUR', -100), (?::uuid, ?::uuid, 'EUR', 100)""",
+                    entry, SystemAccounts.FUNDING, entry, alice)
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor - 100 WHERE id = ?::uuid", SystemAccounts.FUNDING)
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor + 100 WHERE id = ?::uuid", alice)
+        }
+
+        expect:
+        invariants.check(db.dsl).any { it.invariant() == "I11" && it.detail().contains(entry.toString()) }
+    }
+
     private static JournalEntryRequest transfer(UUID from, UUID to, long minor) {
         new JournalEntryRequest(EntryKind.TRANSFER, EUR, null, [
                 new Posting(from, Money.of(-minor, EUR)),

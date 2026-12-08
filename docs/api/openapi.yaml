@@ -315,7 +315,10 @@ components:
         Scoped to (caller, operation). Same key and payload: the stored response is replayed
         byte-for-byte with `Idempotent-Replayed: true`. Same key, different payload: 422. A duplicate
         sent while the first request is still running waits for it, then replays, or gets 409 after
-        2 s. Only completed operations are stored: after any error the key is free again. Missing:
+        2 s. Only completed operations are stored: after any error the key is free again. Snapshots
+        are kept for 7 days and then deleted by `purge-idempotency`. Reusing a key after that returns
+        `409 IDEMPOTENCY_KEY_EXPIRED` and does not repeat the operation: transfers and account opening
+        send `Location`, and a funding names the journal entry in `detail`. Missing:
         `IDEMPOTENCY_KEY_MISSING`; malformed: `VALIDATION_FAILED`. Clients should send a UUIDv4.
       schema:
         type: string
@@ -376,6 +379,11 @@ components:
       headers:
         Retry-After:
           $ref: "#/components/headers/RetryAfter"
+        Location:
+          description: >
+            Present on `IDEMPOTENCY_KEY_EXPIRED` when the original resource has a URL
+            (`/v1/transfers/{id}` or `/v1/accounts/{id}`). A funding names the journal entry in `detail`.
+          schema: { type: string }
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

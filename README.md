@@ -80,7 +80,9 @@ stores only a SHA-256 hash:
 
 Logs go to stderr, so stdout carries only the command's output. Don't run it where stdout is
 collected as logs. Every POST needs an `Idempotency-Key`; repeating a request with the same key
-returns the stored response instead of doing the work twice. A customer opens an account:
+returns the stored response instead of doing the work twice. Snapshots are kept for 7 days.
+`./gradlew run --args=purge-idempotency` deletes the expired ones; the transfer, funding or account
+they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. A customer opens an account:
 
 ```bash
 curl -s -H "Authorization: Bearer $API_KEY" -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" -d '{"currency":"EUR"}' localhost:8080/v1/accounts
