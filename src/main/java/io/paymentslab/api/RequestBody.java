@@ -101,6 +101,19 @@ final class RequestBody {
         return null;
     }
 
+    /** A required string that must be one of {@code allowed}, compared exactly. */
+    String oneOf(String field, List<String> allowed) {
+        JsonNode value = required(field);
+        if (value == null) {
+            return null;
+        }
+        if (value.isTextual() && allowed.contains(value.textValue())) {
+            return value.textValue();
+        }
+        errors.add(new Problem.FieldError(field, "must be one of " + String.join(", ", allowed)));
+        return null;
+    }
+
     /** Absent is fine (null); present means a string of at most {@code maxLength} characters (code points, as PostgreSQL counts). */
     String optionalText(String field, int maxLength) {
         if (root == null || !root.has(field)) {

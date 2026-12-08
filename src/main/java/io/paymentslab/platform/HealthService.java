@@ -8,8 +8,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Readiness of the process's dependencies. PostgreSQL is the source of truth, so it gates
- * readiness. Redis is advisory: it is reported but does not make the app unready
- * (DESIGN D5, to be revisited with the fraud outage policy in Phase 4).
+ * readiness. Redis is advisory: it is reported but does not make the app unready.
+ * When Redis cannot answer, velocity-dependent screening routes to REVIEW (ADR 0011).
  */
 public final class HealthService {
 

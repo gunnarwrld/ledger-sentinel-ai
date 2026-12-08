@@ -2,6 +2,9 @@ package io.paymentslab.api;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.paymentslab.fraud.FraudLimits;
+import io.paymentslab.fraud.FraudScreen;
+import io.paymentslab.fraud.RedisVelocityStore;
 import io.paymentslab.ledger.AccountNotActiveException;
 import io.paymentslab.ledger.AccountNotFoundException;
 import io.paymentslab.ledger.AccountOpening;
@@ -30,6 +33,7 @@ import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.HealthService;
 import io.paymentslab.platform.TxRunner;
 import java.io.UncheckedIOException;
+import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -70,12 +74,16 @@ public final class HttpApi {
     private static final String FUND_ACCOUNT = "funding.create";
     private static final String CREATE_TRANSFER = "transfer.create";
     private static final String REVERSE_TRANSFER = "transfer.reverse";
+    private static final String REVIEW_TRANSFER = "transfer.review";
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[!-~]{8,255}");
     private static final Set<String> OPEN_ACCOUNT_FIELDS = Set.of("currency");
     private static final Set<String> FUNDING_FIELDS = Set.of("accountId", "amountMinor", "currency");
     private static final Set<String> TRANSFER_FIELDS =
             Set.of("sourceAccountId", "destinationAccountId", "amountMinor", "currency", "reference");
+    private static final Set<String> REVIEW_FIELDS = Set.of("decision", "note");
+    private static final List<String> REVIEW_DECISIONS = List.of("APPROVE", "DECLINE");
     private static final int MAX_REFERENCE = 140;
+    private static final int MAX_REVIEW_NOTE = 500;
 
     private final Service http;
     private final String bindAddress;
@@ -88,6 +96,7 @@ public final class HttpApi {
     private final FundingService funding = new FundingService(new LedgerService());
     private final Idempotency idempotency;
     private final TransferService transfers;
+    private final FraudScreen fraud;
     private final ObjectMapper json = new ObjectMapper();
     private final AtomicReference<Exception> startupFailure = new AtomicReference<>();
 
@@ -96,12 +105,18 @@ public final class HttpApi {
     }
 
     public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults) {
+        this(bindAddress, port, health, db, faults,
+                new FraudScreen(FraudLimits.defaults(), new RedisVelocityStore("redis://127.0.0.1:1", Clock.systemUTC())));
+    }
+
+    public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults, FraudScreen fraud) {
         this.bindAddress = bindAddress;
         this.requestedPort = port;
         this.health = health;
         this.db = db;
+        this.fraud = fraud;
         this.idempotency = new Idempotency(new TxRunner(db));
-        this.transfers = new TransferService(new LedgerService(), accounts, new OutboxWriter(), faults);
+        this.transfers = new TransferService(new LedgerService(), accounts, new OutboxWriter(), faults, fraud);
         this.http = Service.ignite().ipAddress(bindAddress).port(port);
         // Spark's default handler calls System.exit(100) from a background thread when the
         // server cannot start (for example, the port is taken). Record the failure instead and
@@ -135,6 +150,7 @@ public final class HttpApi {
         http.post("/v1/transfers", this::createTransfer);
         http.get("/v1/transfers/:transferId", this::getTransfer);
         http.post("/v1/transfers/:transferId/reversal", this::reverseTransfer);
+        http.post("/v1/admin/reviews/:transferId", this::decideReview);
 
         http.notFound((request, response) -> {
             response.type(PROBLEM_JSON);
@@ -187,8 +203,12 @@ public final class HttpApi {
     }
 
     public void stop() {
-        http.stop();
-        http.awaitStop();
+        try {
+            http.stop();
+            http.awaitStop();
+        } finally {
+            fraud.close();
+        }
     }
 
     private Caller authenticate(Request request) {
@@ -318,6 +338,28 @@ public final class HttpApi {
                         throw ApiException.accountNotActive();
                     }
                     return new Idempotency.Completed(201, write(transferBody(reversed)), reversed.id());
+                });
+        return respond(response, result);
+    }
+
+    /** Operators only. Approval re-checks funds and may still store DECLINED (DESIGN A5). */
+    private Object decideReview(Request request, Response response) {
+        Caller caller = requireRole(request, CallerRole.OPERATOR);
+        UUID transferId = CanonicalUuid.parse(request.params("transferId")).orElseThrow(ApiException::notFound);
+        List<Problem.FieldError> errors = new ArrayList<>();
+        String key = idempotencyKey(request, errors);
+        RequestBody body = RequestBody.parse(request.body(), REVIEW_FIELDS, errors);
+        String decision = body.oneOf("decision", REVIEW_DECISIONS);
+        String note = body.optionalText("note", MAX_REVIEW_NOTE);
+        if (!errors.isEmpty()) {
+            throw ApiException.validation(errors);
+        }
+        byte[] fingerprint = RequestFingerprint.of(REVIEW_TRANSFER).add(transferId).add(decision).add(note).hash();
+        Idempotency.Result result = idempotency.execute(
+                new Idempotency.Request(caller.id(), REVIEW_TRANSFER, key, fingerprint),
+                tx -> {
+                    Transfer transfer = transfers.review(tx, transferId, "APPROVE".equals(decision));
+                    return new Idempotency.Completed(200, write(transferBody(transfer)), transfer.id());
                 });
         return respond(response, result);
     }
