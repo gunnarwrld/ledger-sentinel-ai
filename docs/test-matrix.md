@@ -120,4 +120,13 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 
 **Phase 2 is complete:** every row above is VERIFIED.
 
+## Runtime database role (ADR 0011)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| `DB_USER` defaults to `payments_app`; migration credentials fall back to it and can be set separately; both passwords are redacted; `ALLOW_PRIVILEGED_DB_USER` is true only for the word `true` | `AppConfigSpec` | unit | VERIFIED |
+| As `payments_app`, `UPDATE postings`, `DELETE FROM journal_entries`, `TRUNCATE postings`, `ALTER TABLE postings DISABLE TRIGGER`, `UPDATE accounts.allow_negative`, `UPDATE payments.amount_minor`, `INSERT INTO callers` and `SELECT flyway_schema_history` fail with SQLSTATE 42501 | `RuntimeRoleSpec` | integration | VERIFIED |
+| As `payments_app`, a funding, a transfer, a reversal and an account opening succeed through the API; `InvariantChecker` reports nothing afterwards | `RuntimeRoleSpec` | integration | VERIFIED |
+| `serve` refuses the table owner and accepts `payments_app`; `ALLOW_PRIVILEGED_DB_USER=true` lets the owner start | `RuntimeRoleSpec` | integration | VERIFIED |
+
 Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.

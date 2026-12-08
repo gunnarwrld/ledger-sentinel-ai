@@ -2,6 +2,7 @@ package io.paymentslab.support
 
 import com.zaxxer.hikari.HikariDataSource
 import io.paymentslab.platform.AppConfig
+import io.paymentslab.platform.DbRoles
 import org.jooq.Configuration
 import org.jooq.DSLContext
 import org.jooq.SQLDialect
@@ -38,7 +39,14 @@ final class TestDatabase implements AutoCloseable {
 
     /** Config for starting the whole app (same wiring as Main) on this database and an ephemeral port. */
     AppConfig appConfig(int poolSize = 4) {
-        new AppConfig("127.0.0.1", 0, jdbcUrl, username, password, poolSize, UNUSED_REDIS)
+        new AppConfig("127.0.0.1", 0, jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, poolSize, UNUSED_REDIS,
+                username, password, false)
+    }
+
+    /** The container superuser, which owns the tables. Used to prove serve rejects that user. */
+    AppConfig ownerAppConfig(boolean allowPrivileged = false) {
+        new AppConfig("127.0.0.1", 0, jdbcUrl, username, password, 4, UNUSED_REDIS,
+                username, password, allowPrivileged)
     }
 
     @Override
