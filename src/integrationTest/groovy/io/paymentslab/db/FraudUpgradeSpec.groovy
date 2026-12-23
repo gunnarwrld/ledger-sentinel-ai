@@ -1,0 +1,124 @@
+package io.paymentslab.db
+
+import static io.paymentslab.support.ApiClient.json
+
+import groovy.json.JsonSlurperClassic
+import io.paymentslab.app.App
+import io.paymentslab.ledger.InvariantChecker
+import io.paymentslab.platform.DbRoles
+import io.paymentslab.platform.Migrations
+import io.paymentslab.support.ApiClient
+import io.paymentslab.support.CallerFixtures
+import io.paymentslab.support.TestDatabases
+import org.flywaydb.core.Flyway
+import org.jooq.exception.DataAccessException
+import spock.lang.Specification
+
+/**
+ * V10 on a database that already has payments (review finding on #14). Payments written before
+ * screening existed become UNSCREENED instead of failing the migration, a historical POSTED payment
+ * can still be reversed through the API as {@code payments_app}, and new payments must carry a real
+ * decision.
+ */
+class FraudUpgradeSpec extends Specification {
+
+    static final String SYSTEM = "00000000-0000-0000-0000-000000000001"
+
+    def "a V9 database with payments upgrades; old payments are UNSCREENED, reversible, and new ones are screened"() {
+        given: "a database at V9 with one POSTED and one DECLINED payment written before screening"
+        def db = TestDatabases.createEmpty()
+        App app = null
+        Flyway.configure().dataSource(db.dataSource).locations("classpath:db/migration")
+                .placeholders([appRole: DbRoles.APP]).target("9").load().migrate()
+        def alice = CallerFixtures.customer(db.dsl)
+        def operator = CallerFixtures.operator(db.dsl)
+        def source = UUID.randomUUID()
+        def dest = UUID.randomUUID()
+        def funding = UUID.randomUUID()
+        def transferEntry = UUID.randomUUID()
+        def posted = UUID.randomUUID()
+        def declined = UUID.randomUUID()
+        db.inTransaction { tx ->
+            [source, dest].each {
+                tx.execute("INSERT INTO accounts (id, owner_id, kind, currency) VALUES (?::uuid, ?::uuid, 'CUSTOMER', 'EUR')",
+                        it, alice.id)
+            }
+            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", funding)
+            tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'EUR', -1000), (?::uuid, ?::uuid, 'EUR', 1000)""",
+                    funding, SYSTEM, funding, source)
+            tx.execute("""INSERT INTO fundings (journal_entry_id, operator_id, idempotency_key, account_id, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'legacy-funding', ?::uuid, 1000)""", funding, operator.id, source)
+            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'TRANSFER', 'EUR')", transferEntry)
+            tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'EUR', -300), (?::uuid, ?::uuid, 'EUR', 300)""",
+                    transferEntry, source, transferEntry, dest)
+            tx.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
+                            currency, amount_minor, status, journal_entry_id)
+                    VALUES (?::uuid, ?::uuid, 'legacy-posted', ?::uuid, ?::uuid, 'EUR', 300, 'POSTED', ?::uuid)""",
+                    posted, alice.id, source, dest, transferEntry)
+            // Balances are kept by LedgerService, not by a trigger (I7), so the hand-written entries set them too.
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor - 1000 WHERE id = ?::uuid", SYSTEM)
+            tx.execute("UPDATE accounts SET balance_minor = 700 WHERE id = ?::uuid", source)
+            tx.execute("UPDATE accounts SET balance_minor = 300 WHERE id = ?::uuid", dest)
+            tx.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
+                            currency, amount_minor, status, decline_reason)
+                    VALUES (?::uuid, ?::uuid, 'legacy-declined', ?::uuid, ?::uuid, 'EUR', 5000, 'DECLINED',
+                            'INSUFFICIENT_FUNDS')""",
+                    declined, alice.id, source, dest)
+        }
+
+        when: "the remaining migrations run on the populated database"
+        Migrations.migrate(db.dataSource)
+
+        then: "both old payments are marked UNSCREENED, with no ruleset and no reasons"
+        db.dsl.fetch("""SELECT fraud_ruleset, fraud_outcome, cardinality(fraud_reasons) AS reasons
+                FROM payments ORDER BY idempotency_key""").collect {
+            [it.get("fraud_ruleset"), it.get("fraud_outcome"), it.get("reasons")]
+        } == [["none", "UNSCREENED", 0], ["none", "UNSCREENED", 0]]
+
+        when: "an operator reverses the old POSTED payment through the API, connected as payments_app"
+        def config = db.appConfig()
+        app = App.start(config)
+        def api = new ApiClient(app.port())
+        def reversal = api.post("/v1/transfers/$posted/reversal", operator.bearer, CallerFixtures.newKey(), "")
+
+        then:
+        config.dbUser() == DbRoles.APP
+        reversal.statusCode() == 201
+        json(reversal).status == "REVERSED"
+
+        and: "its event says the payment was never screened"
+        def event = new JsonSlurperClassic().parseText(db.dsl.fetchValue(
+                "SELECT payload::text FROM outbox_events WHERE aggregate_id = ?::uuid AND event_type = 'transfer.reversed'",
+                posted) as String)
+        event.fraudOutcome == "UNSCREENED"
+        event.fraudRuleset == null
+        event.fraudReasons == []
+
+        when: "a new transfer goes through the API"
+        def created = api.post("/v1/transfers", alice.bearer, CallerFixtures.newKey(),
+                """{"sourceAccountId":"$source","destinationAccountId":"$dest","amountMinor":100,"currency":"EUR"}""")
+
+        then: "it carries a real decision"
+        created.statusCode() == 201
+        db.dsl.fetchValue("SELECT fraud_outcome FROM payments WHERE id = ?::uuid", UUID.fromString(json(created).id as String)) == "APPROVE"
+
+        when: "a new row claims to be unscreened"
+        db.dsl.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
+                        currency, amount_minor, status, decline_reason, fraud_ruleset, fraud_outcome, fraud_reasons)
+                VALUES (gen_random_uuid(), ?::uuid, 'new-unscreened', ?::uuid, ?::uuid, 'EUR', 1, 'DECLINED',
+                        'INSUFFICIENT_FUNDS', 'none', 'UNSCREENED', '{}')""", alice.id, source, dest)
+
+        then: "the insert is refused"
+        def refused = thrown(DataAccessException)
+        refused.sqlState() == "23514"
+
+        and:
+        new InvariantChecker().check(db.dsl) == []
+
+        cleanup:
+        app?.close()
+        db?.close()
+    }
+}

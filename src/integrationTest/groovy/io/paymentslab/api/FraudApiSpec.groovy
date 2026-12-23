@@ -10,6 +10,7 @@ import io.paymentslab.ledger.FundingService
 import io.paymentslab.ledger.InvariantChecker
 import io.paymentslab.ledger.LedgerService
 import io.paymentslab.money.TransferAmount
+import io.paymentslab.platform.DbRoles
 import io.paymentslab.support.ApiClient
 import io.paymentslab.support.CallerFixtures
 import io.paymentslab.support.CallerFixtures.TestCaller
@@ -38,7 +39,10 @@ class FraudApiSpec extends Specification {
     InvariantChecker invariants = new InvariantChecker()
 
     def setupSpec() {
-        app = App.start(db.appConfig(4, TestDatabases.redisUrl(), LIMITS))
+        def config = db.appConfig(4, TestDatabases.redisUrl(), LIMITS)
+        // Both review decisions update decline_reason and journal_entry_id, which V10 grants to the runtime role.
+        assert config.dbUser() == DbRoles.APP
+        app = App.start(config)
         api = new ApiClient(app.port())
         alice = CallerFixtures.customer(db.dsl)
         operator = CallerFixtures.operator(db.dsl)

@@ -3,7 +3,8 @@
 Screening runs inside the transfer transaction, after the idempotency key is held and before any
 account lock. A replay never reaches the counters. The rule set is `v1`. Every matching rule
 contributes a reason code. The most severe outcome wins: `DECLINE`, then `REVIEW`, then `APPROVE`.
-The decision, the ruleset version and the reason codes are stored on the payment. Customers still
+The decision, the ruleset version and the reason codes are stored on the payment. Payments written
+before V10 are marked `UNSCREENED` (ruleset `none`); new payments cannot use that value. Customers still
 see only a coarse `declineReason`. Logs and the outbox carry the decision and the codes, never the
 reference, the idempotency key or a balance.
 

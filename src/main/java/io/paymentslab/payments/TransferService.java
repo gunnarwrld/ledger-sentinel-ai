@@ -127,6 +127,7 @@ public final class TransferService {
         if (!current.canBecome(target)) {
             throw new InvalidStateTransitionException(current, target);
         }
+        // REVIEW_REQUIRED implies a stored REVIEW decision (payments_review_was_screened_review).
         Decision screened = decisionOf(payment);
         if (!approve) {
             return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.RISK_DECLINED, null, screened,
@@ -282,7 +283,14 @@ public final class TransferService {
                 payment.getReference());
     }
 
+    /** Stored outcome for payments written before screening existed (V10). */
+    static final String UNSCREENED = "UNSCREENED";
+
+    /** The decision stored at screening time, or null for a payment older than screening (UNSCREENED). */
     private static Decision decisionOf(PaymentsRecord row) {
+        if (row.getFraudOutcome() == null || UNSCREENED.equals(row.getFraudOutcome())) {
+            return null;
+        }
         String[] codes = row.getFraudReasons();
         List<ReasonCode> reasons = codes == null
                 ? List.of()
@@ -301,7 +309,10 @@ public final class TransferService {
                 row.getReference(), row.getCreatedAt());
     }
 
-    /** What consumers need, and no free text: the reference stays out of the event stream. */
+    /**
+     * What consumers need, and no free text: the reference stays out of the event stream. A null
+     * decision is a payment older than screening: outcome UNSCREENED, no ruleset, no reasons.
+     */
     private String eventPayload(Transfer transfer, Decision decision) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("transferId", transfer.id().toString());
@@ -312,9 +323,9 @@ public final class TransferService {
         payload.put("amountMinor", transfer.amountMinor());
         payload.put("currency", transfer.currency());
         payload.put("createdAt", DateTimeFormatter.ISO_INSTANT.format(transfer.createdAt().toInstant()));
-        payload.put("fraudRuleset", decision.rulesetVersion());
-        payload.put("fraudOutcome", decision.outcome().name());
-        payload.put("fraudReasons", decision.reasons().stream().map(Enum::name).toList());
+        payload.put("fraudRuleset", decision == null ? null : decision.rulesetVersion());
+        payload.put("fraudOutcome", decision == null ? UNSCREENED : decision.outcome().name());
+        payload.put("fraudReasons", decision == null ? List.of() : decision.reasons().stream().map(Enum::name).toList());
         try {
             return json.writeValueAsString(payload);
         } catch (JsonProcessingException e) {

@@ -183,6 +183,33 @@ relay committed `PUBLISHED`.
   3 handled); a trigger fails the first five `event_deliveries` inserts while the live worker runs →
   effect once, 0 leases, 0 queued (round 1: 5 leases). New unit `InProcessOutboxQueueSpec` (2).
   `OutboxCrashSpec` (C1–C6 and the kill -9 restart) and `OutboxDeliveryApiSpec` pass.
+### 2026-12-23 · Review fixes for #14: populated upgrade and review grants
+
+Rebased on #16. The migration is now V10 and the ADR is 0013 (0011 is #15's runtime role, 0012 is
+#16's transport). The expiry check before screening (#13) is kept: `create` still answers a purged
+key with 409 before the rules or Redis are consulted, and the `payments_one_per_key` backstop moved
+into `store()`.
+
+- **High:** V10 added three NOT NULL columns with no default or backfill, so one existing payment
+  failed the migration. V10 now adds them nullable, marks older payments `UNSCREENED` (ruleset
+  `none`, no reasons), then sets NOT NULL. A trigger refuses an INSERT that claims `UNSCREENED`, so
+  new payments must carry a real decision. `TransferService` treats a stored `UNSCREENED` as "no
+  decision": reversing an older payment works and its event says `fraudOutcome: UNSCREENED` with a
+  null ruleset. AI-proposed: an explicit marker value rather than leaving the columns nullable.
+- **High (on integration):** review updates `decline_reason` and `journal_entry_id`, which #15's V7
+  did not grant. V10 grants both to `payments_app`. `FraudApiSpec` now runs as `payments_app` (it
+  asserts so), so its approve, decline and approve-without-funds features cover both decisions
+  under the runtime role.
+- **Verified here:** `./gradlew test` → 218 run / 0 failed. Against a local PostgreSQL 18.7: #14's
+  original V10 on a V9 database with payments failed (`column "fraud_ruleset" … contains null
+  values`); the new V10 migrated it, both old rows became `UNSCREENED`, an `UNSCREENED` insert and an
+  insert without a decision were refused, and `payments_app` could update the two review columns but
+  not `fraud_outcome`. With #14's original V10, that `payments_app` update was refused (`permission
+  denied for table payments`). Through `App.start` as `payments_app`: the old POSTED payment
+  reversed (201, event `UNSCREENED`), two new transfers went to REVIEW with Redis down, one approve
+  (POSTED) and one decline (RISK_DECLINED) succeeded, and `InvariantChecker` reported nothing.
+- **IMPLEMENTED, runs in CI:** `FraudUpgradeSpec` (new) and the `FraudApiSpec` review features as
+  `payments_app` (they need the Testcontainers database, so they were not run here).
 
 ### 2026-12-23 · Review fixes for #16: lost handoff and a real delivery path
 
