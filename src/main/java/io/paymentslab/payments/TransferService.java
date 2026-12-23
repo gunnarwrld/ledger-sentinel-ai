@@ -173,7 +173,7 @@ public final class TransferService {
         if (!current.canBecome(PaymentStatus.REVERSED)) {
             throw new InvalidStateTransitionException(current, PaymentStatus.REVERSED);
         }
-        UUID reversalEntryId = ledger.reverse(tx, payment.getJournalEntryId()).entryId();
+        UUID reversalEntryId = ledger.reverse(tx, payment.getJournalEntryId(), operatorId).entryId();
         // Conditional on the expected status, as every transition is (DESIGN §4.3); under the row lock it always matches.
         PaymentsRecord reversed = tx.update(PAYMENTS)
                 .set(PAYMENTS.STATUS, PaymentStatus.REVERSED.name())
@@ -274,7 +274,7 @@ public final class TransferService {
         Money money = command.amount().money();
         return new JournalEntryRequest(EntryKind.TRANSFER, money.currency(), null, List.of(
                 new Posting(command.source(), money.negate()),
-                new Posting(command.destination(), money)));
+                new Posting(command.destination(), money)), command.callerId());
     }
 
     /** Rebuilds the original request so approval posts the same entry the transfer would have. */

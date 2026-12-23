@@ -48,7 +48,7 @@ class AccountApiSpec extends Specification {
         operator = CallerFixtures.operator(db.dsl)
         aliceAccount = LedgerFixtures.accountFor(db.dsl, alice.id)
         LedgerFixtures.accountFor(db.dsl, bob.id)
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, aliceAccount, TransferAmount.of(123_45, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, aliceAccount, TransferAmount.of(123_45, EUR)) }
     }
 
     def cleanupSpec() {
@@ -183,7 +183,7 @@ class AccountApiSpec extends Specification {
         given:
         def owner = CallerFixtures.customer(db.dsl)
         def account = LedgerFixtures.accountFor(db.dsl, owner.id)
-        db.inTransaction { tx -> (1..51).each { funding.fund(tx, account, TransferAmount.of(it, EUR)) } }
+        db.inTransaction { tx -> (1..51).each { funding.fund(tx, operator.id, account, TransferAmount.of(it, EUR)) } }
 
         when:
         def first = page(account, owner, "")
@@ -235,14 +235,14 @@ class AccountApiSpec extends Specification {
     }
 
     private UUID fund(UUID account, long minor) {
-        db.inTransaction { tx -> funding.fund(tx, account, TransferAmount.of(minor, EUR)).entryId() }
+        db.inTransaction { tx -> funding.fund(tx, operator.id, account, TransferAmount.of(minor, EUR)).entryId() }
     }
 
     private UUID transfer(UUID from, UUID to, long minor) {
         db.inTransaction { tx ->
             ledger.post(tx, new JournalEntryRequest(EntryKind.TRANSFER, EUR, null, [
                     new Posting(from, Money.of(-minor, EUR)),
-                    new Posting(to, Money.of(minor, EUR))])).entryId()
+                    new Posting(to, Money.of(minor, EUR))], alice.id)).entryId()
         }
     }
 

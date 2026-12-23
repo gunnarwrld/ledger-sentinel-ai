@@ -52,7 +52,7 @@ class TransferAtomicitySpec extends Specification {
         given:
         def source = LedgerFixtures.accountFor(db.dsl, alice.id)
         def destination = LedgerFixtures.accountFor(db.dsl, bob.id)
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, source, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, source, TransferAmount.of(100_00, EUR)) }
         def key = UUID.randomUUID().toString()
         def body = """{"sourceAccountId":"$source","destinationAccountId":"$destination","amountMinor":2500,"currency":"EUR"}"""
         def before = snapshot(source, destination)
@@ -89,7 +89,7 @@ class TransferAtomicitySpec extends Specification {
         given:
         def source = LedgerFixtures.accountFor(db.dsl, alice.id)
         def destination = LedgerFixtures.accountFor(db.dsl, bob.id)
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, source, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, source, TransferAmount.of(100_00, EUR)) }
         def created = api.post("/v1/transfers", alice.bearer, UUID.randomUUID().toString(),
                 """{"sourceAccountId":"$source","destinationAccountId":"$destination","amountMinor":2500,"currency":"EUR"}""")
         assert created.statusCode() == 201

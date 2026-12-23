@@ -1,6 +1,5 @@
 package io.paymentslab.ledger;
 
-import static io.paymentslab.db.Tables.ACCOUNTS;
 import static io.paymentslab.db.Tables.FUNDINGS;
 
 import io.paymentslab.money.Money;
@@ -22,19 +21,17 @@ public final class FundingService {
     }
 
     /**
-     * Funds {@code accountId} and records the account's owner as the operator under a fresh key.
-     * Callers that have a real idempotency key use {@link #fund(DSLContext, UUID, TransferAmount, UUID, String)}.
+     * Funds {@code accountId} as {@code actorId} under a fresh key. Callers that have a real
+     * idempotency key use {@link #fund(DSLContext, UUID, TransferAmount, UUID, String)}.
      */
-    public PostedEntry fund(DSLContext tx, UUID accountId, TransferAmount amount) {
-        UUID owner = tx.select(ACCOUNTS.OWNER_ID).from(ACCOUNTS).where(ACCOUNTS.ID.eq(accountId))
-                .fetchOne(ACCOUNTS.OWNER_ID);
-        return fund(tx, accountId, amount, owner, "direct-" + UUID.randomUUID());
+    public PostedEntry fund(DSLContext tx, UUID actorId, UUID accountId, TransferAmount amount) {
+        return fund(tx, accountId, amount, actorId, "direct-" + UUID.randomUUID());
     }
 
     /**
-     * Posts the funding and one immutable {@code fundings} row in this transaction. If this operator
-     * already used {@code idempotencyKey}, the snapshot has expired: throws
-     * {@link IdempotencyKeyExpiredException} before any write.
+     * Posts the funding, with the operator as the entry's actor, and one immutable {@code fundings}
+     * row in this transaction. If this operator already used {@code idempotencyKey}, the snapshot has
+     * expired: throws {@link IdempotencyKeyExpiredException} before any write.
      */
     public PostedEntry fund(DSLContext tx, UUID accountId, TransferAmount amount, UUID operatorId, String idempotencyKey) {
         if (operatorId != null && idempotencyKey != null) {
@@ -49,7 +46,7 @@ public final class FundingService {
         Money money = amount.money();
         PostedEntry posted = ledger.post(tx, new JournalEntryRequest(EntryKind.FUNDING, money.currency(), null, List.of(
                 new Posting(SystemAccounts.FUNDING, money.negate()),
-                new Posting(accountId, money))));
+                new Posting(accountId, money)), operatorId));
         if (operatorId == null || idempotencyKey == null) {
             return posted;
         }

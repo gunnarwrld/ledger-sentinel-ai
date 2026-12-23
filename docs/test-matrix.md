@@ -182,4 +182,15 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | `check-invariants` prints nothing and exits 0 on a clean ledger; prints each violation (I11 for an entry written outside the API) and exits 1 otherwise | `MaintenanceCommandsSpec` | integration | VERIFIED (local PostgreSQL 16) |
 | D5: stopping Redis routes the next transfer to REVIEW (`VELOCITY_UNAVAILABLE`), moves no money, and `/health/ready` stays 200 with `redis: DOWN` | `FraudOutageSpec` | integration | VERIFIED |
 
+## Journal actor attribution (issue #19)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| An entry names the caller who posted it; a missing actor is rejected | `JournalEntryRequestSpec` | unit | VERIFIED |
+| Funding, transfer and reversal entries store the authenticated caller; attribution survives deleting the idempotency row | `FundingApiSpec`, `TransferApiSpec`, `ReversalApiSpec` | integration | VERIFIED |
+| `LedgerService.post` refuses a null actor before any write; a posted funding records its actor | `LedgerServiceSpec` | integration | VERIFIED |
+| New journal rows without `actor_id` are rejected by the database | `LedgerGuardsSpec` | integration | VERIFIED |
+| `InvariantChecker` reports an entry posted after V11 without an actor (I9b) | `InvariantCheckerSpec` | integration | VERIFIED |
+| V11 back-fills TRANSFER from `payments.caller_id` and REVERSAL from `payments.reversed_by`; old FUNDING rows stay NULL; append-only triggers stay enabled. The V6 data also passes V7–V10 (populated upgrade across the stack) | `JournalActorMigrationSpec` | integration | IMPLEMENTED (runs in CI) |
+
 Phases 5 and 6 are listed in DESIGN §12 and get rows here when each phase starts.

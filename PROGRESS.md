@@ -93,8 +93,9 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - A reversal the receiver can't cover leaves no record anywhere (ADR 0010): tracking such cases needs a
   dispute or case record, not in scope.
 - Fundings record their operator, key, account and amount on an append-only `fundings` row (V8).
-  Reversals record theirs on the payment (`reversed_by`). Correlation ids and a fuller audit log are
-  still Phase 5 (T7).
+  Reversals record theirs on the payment (`reversed_by`). Every new journal entry records `actor_id`
+  (V11); FUNDING entries from before V11 stay NULL on the journal. A read-only operator query for
+  fundings by actor is follow-up. Correlation ids and a fuller audit log are still Phase 5 (T7).
 - Each entry costs three balance-trigger checks at commit (one per posting, one for the entry). Fine
   at this scale; measure in Phase 6.
 - The dev-only DB password default in `AppConfig` must become required outside local dev (Phase 5).
@@ -165,6 +166,7 @@ did not help. (2) `run` checked the gate once, so a batch could still delete aft
   account); with it the commit is refused and balance and accounts are unchanged. Two use new fault
   points: disable between batches → 1 deleted, 2 kept (3 deleted before the fix); disable during a
   batch is seen waiting on the lock (did not wait before the fix). All 11 features pass.
+
 ### 2026-12-23 · Review fixes for #16, round 2: no leaked leases, bounded queue
 
 Review findings: (Medium) each failed consumption left its lease in `InProcessOutboxQueue` for good,
@@ -285,6 +287,40 @@ to V8 (V5 created it).
   (balances 700/300) and one decline is `RISK_DECLINED`; events say `UNSCREENED`; `InvariantChecker`
   clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
   `OpenApiContractSpec` (3) pass.
+
+### 2026-12-23 · #21 rebased on the review fixes
+
+The migration is now V11. `InvariantChecker` I9b compares against V11's install time (it was V7), so
+entries written between V7 and V11 are not reported. I9b reads `flyway_schema_history`, which
+`payments_app` cannot read (#15), so the checker runs as the migration user, as every spec does.
+`FundingService.fund(tx, accountId, amount, operatorId, key)` carries both #13's key and #21's actor
+(the operator); the old overload that used the account's owner is gone, and its callers (including
+#12's `PoolExhaustionApiSpec` fixture) name an actor. I11 (#13), I12 (#16) and I9b (#21) are all kept.
+An approved review posts the transfer entry with the customer who asked for it as the actor, the
+same rule V11 uses to back-fill transfers; `FraudApiSpec` checks it. AI-proposed: the approving
+operator is not on the entry (review stores no reviewer yet). Not done: V11 could back-fill old
+FUNDING actors from #13's `fundings.operator_id`; they stay NULL as #21 intended.
+
+- **Verified here:** `./gradlew test` → 219 run / 0 failed; integration specs compile. Against a
+  local PostgreSQL 18.7: a V6 database with a funding, a transfer and its reversal migrated through
+  V11 (transfer and reversal actors back-filled, funding NULL, payment `UNSCREENED`, four append-only
+  triggers enabled, I9b clean); an entry without an actor was refused; `payments_app` was refused
+  `flyway_schema_history`. Through `App.start` as `payments_app`, an approved review's entry named
+  the customer and a reversal named the operator; `InvariantChecker` reported nothing.
+- **IMPLEMENTED, runs in CI:** `JournalActorMigrationSpec`, the new `FundingApiSpec`, `InvariantCheckerSpec`,
+  `LedgerGuardsSpec`, `LedgerServiceSpec` features and the `FraudApiSpec` actor check.
+
+### 2026-12-22 · Journal actor attribution (issue #19)
+
+Every new FUNDING, TRANSFER and REVERSAL entry stores the authenticated caller in `journal_entries.actor_id`
+(V11; V7 before the stack was renumbered), so a funding stays attributable after the 7-day idempotency snapshot is purged. Transfers and
+reversals already named their caller on the payment; V11 back-fills those journal rows. Pre-V11 FUNDING
+rows stay NULL. The API response shapes are unchanged.
+
+- Tests first: `FundingApiSpec`, `TransferApiSpec` and `ReversalApiSpec` queried `actor_id` and failed
+  with `column "actor_id" does not exist` (3 failed).
+- Then `./gradlew build`: `test` 199 run / 0 failed / 0 skipped; `integrationTest` 352 run / 0 failed /
+  0 skipped.
 
 ### 2026-12-23 · Review fixes for #14: populated upgrade and review grants
 

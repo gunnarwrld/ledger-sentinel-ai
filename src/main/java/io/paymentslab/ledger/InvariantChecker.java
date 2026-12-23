@@ -12,6 +12,9 @@ import org.jooq.Record;
  * into psql. Run after integration specs, property runs, load tests and crash demos. An empty
  * result means every check passed. I12 checks that a payment which moved money names an entry
  * that moves exactly its amount from its source to its destination.
+ *
+ * <p>I9b reads {@code flyway_schema_history}, which {@code payments_app} may not read (V7): run the
+ * checker as the migration user (the table owner), as the specs do.
  */
 public final class InvariantChecker {
 
@@ -87,7 +90,14 @@ public final class InvariantChecker {
                             WHERE d.journal_entry_id = p.journal_entry_id
                               AND d.account_id = p.dest_account_id
                               AND d.amount_minor = p.amount_minor
-                              AND d.currency = p.currency))"""));
+                              AND d.currency = p.currency))"""),
+            // Pre-V11 FUNDING rows may still be NULL: their operator lived only in idempotency snapshots.
+            new Check("I9b", "entry posted after V11 without an actor", """
+                    SELECT e.id::text
+                    FROM journal_entries e
+                    WHERE e.actor_id IS NULL
+                      AND e.created_at >= (
+                        SELECT installed_on FROM flyway_schema_history WHERE version = '11')"""));
 
     public List<Violation> check(DSLContext db) {
         List<Violation> violations = new ArrayList<>();

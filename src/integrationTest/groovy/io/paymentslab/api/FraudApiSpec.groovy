@@ -121,6 +121,9 @@ class FraudApiSpec extends Specification {
         json(approved).declineReason == null
         ContractSchemas.violations(json(approved), "Transfer") == []
         screening(created.id).entry == true
+        and: "the approved entry names the customer who asked for the transfer (V11), as any transfer entry does"
+        db.dsl.fetchValue("""SELECT e.actor_id FROM journal_entries e JOIN payments p ON p.journal_entry_id = e.id
+                WHERE p.id = ?::uuid""", created.id) as UUID == alice.id
         balance(source) == 18_000
         balance(destination) == 12_000
         replayed(again)
@@ -281,7 +284,7 @@ class FraudApiSpec extends Specification {
 
     private UUID funded(long amount) {
         def account = LedgerFixtures.accountFor(db.dsl, alice.id)
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, account, TransferAmount.of(amount, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, account, TransferAmount.of(amount, EUR)) }
         account
     }
 

@@ -7,7 +7,7 @@ import io.paymentslab.money.Money
 import io.paymentslab.money.UnsupportedCurrencyException
 import spock.lang.Specification
 
-/** The shape rules every journal entry must satisfy before it reaches the database (I3, I5). */
+/** The shape rules every journal entry must satisfy before it reaches the database (I3, I5, actor). */
 class JournalEntryRequestSpec extends Specification {
 
     static final Currency EUR = Currency.getInstance("EUR")
@@ -15,18 +15,28 @@ class JournalEntryRequestSpec extends Specification {
     static final UUID A = UUID.randomUUID()
     static final UUID B = UUID.randomUUID()
     static final UUID C = UUID.randomUUID()
+    static final UUID ACTOR = UUID.randomUUID()
 
     def "accepts a balanced two-posting entry"() {
         when:
-        def entry = new JournalEntryRequest(TRANSFER, EUR, null, [posting(A, -2500), posting(B, 2500)])
+        def entry = new JournalEntryRequest(TRANSFER, EUR, null, [posting(A, -2500), posting(B, 2500)], ACTOR)
 
         then:
         entry.postings() == [posting(A, -2500), posting(B, 2500)]
+        entry.actorId() == ACTOR
+    }
+
+    def "rejects an entry with no actor"() {
+        when:
+        new JournalEntryRequest(TRANSFER, EUR, null, [posting(A, -2500), posting(B, 2500)], null)
+
+        then:
+        thrown(InvalidEntryException)
     }
 
     def "accepts more than two postings when they balance"() {
         when:
-        new JournalEntryRequest(TRANSFER, EUR, null, [posting(A, -300), posting(B, 100), posting(C, 200)])
+        new JournalEntryRequest(TRANSFER, EUR, null, [posting(A, -300), posting(B, 100), posting(C, 200)], ACTOR)
 
         then:
         noExceptionThrown()
@@ -34,7 +44,7 @@ class JournalEntryRequestSpec extends Specification {
 
     def "accepts a reversal that names the entry it reverses"() {
         when:
-        new JournalEntryRequest(REVERSAL, EUR, UUID.randomUUID(), [posting(A, 100), posting(B, -100)])
+        new JournalEntryRequest(REVERSAL, EUR, UUID.randomUUID(), [posting(A, 100), posting(B, -100)], ACTOR)
 
         then:
         noExceptionThrown()
@@ -42,7 +52,7 @@ class JournalEntryRequestSpec extends Specification {
 
     def "rejects #scenario"() {
         when:
-        new JournalEntryRequest(kind, EUR, reverses, postings)
+        new JournalEntryRequest(kind, EUR, reverses, postings, ACTOR)
 
         then:
         thrown(InvalidEntryException)
@@ -61,7 +71,7 @@ class JournalEntryRequestSpec extends Specification {
 
     def "rejects an entry in a currency the system doesn't support"() {
         when:
-        new JournalEntryRequest(TRANSFER, USD, null, [new Posting(A, Money.of(-100, USD)), new Posting(B, Money.of(100, USD))])
+        new JournalEntryRequest(TRANSFER, USD, null, [new Posting(A, Money.of(-100, USD)), new Posting(B, Money.of(100, USD))], ACTOR)
 
         then:
         thrown(UnsupportedCurrencyException)
@@ -69,7 +79,7 @@ class JournalEntryRequestSpec extends Specification {
 
     def "rejects postings whose sum would overflow instead of wrapping"() {
         when:
-        new JournalEntryRequest(TRANSFER, EUR, null, [posting(A, Long.MAX_VALUE), posting(B, Long.MAX_VALUE), posting(C, -1)])
+        new JournalEntryRequest(TRANSFER, EUR, null, [posting(A, Long.MAX_VALUE), posting(B, Long.MAX_VALUE), posting(C, -1)], ACTOR)
 
         then:
         thrown(ArithmeticException)
@@ -78,7 +88,7 @@ class JournalEntryRequestSpec extends Specification {
     def "keeps its own unmodifiable copy of the postings"() {
         given:
         def postings = [posting(A, -100), posting(B, 100)]
-        def entry = new JournalEntryRequest(TRANSFER, EUR, null, postings)
+        def entry = new JournalEntryRequest(TRANSFER, EUR, null, postings, ACTOR)
 
         when: "the caller's list changes afterwards"
         postings.clear()

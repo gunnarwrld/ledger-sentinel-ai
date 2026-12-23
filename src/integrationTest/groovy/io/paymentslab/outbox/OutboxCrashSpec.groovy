@@ -185,11 +185,12 @@ class OutboxCrashSpec extends Specification {
         def alice = LedgerFixtures.customerAccount(db.dsl)
         def bob = LedgerFixtures.customerAccount(db.dsl)
         def ledger = new LedgerService()
-        db.inTransaction { tx -> new FundingService(ledger).fund(tx, alice, TransferAmount.of(50_00, EUR)) }
+        def actor = LedgerFixtures.caller(db.dsl)
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
         def entry = db.inTransaction { tx ->
             ledger.post(tx, new JournalEntryRequest(EntryKind.TRANSFER, EUR, null, [
                     new Posting(alice, Money.of(-20_00, EUR)),
-                    new Posting(bob, Money.of(20_00, EUR))]))
+                    new Posting(bob, Money.of(20_00, EUR))], actor))
         }.entryId()
         def owner = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice)
         def paymentId = UUID.randomUUID()

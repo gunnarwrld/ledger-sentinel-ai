@@ -52,6 +52,7 @@ public final class LedgerService {
                 .set(JOURNAL_ENTRIES.KIND, request.kind().name())
                 .set(JOURNAL_ENTRIES.CURRENCY, currency)
                 .set(JOURNAL_ENTRIES.REVERSES_ID, request.reversesEntryId())
+                .set(JOURNAL_ENTRIES.ACTOR_ID, request.actorId())
                 .returningResult(JOURNAL_ENTRIES.CREATED_AT)
                 .fetchSingle()
                 .value1();
@@ -79,7 +80,7 @@ public final class LedgerService {
      *
      * @throws InvalidEntryException if the entry doesn't exist, is itself a reversal, or is already reversed
      */
-    public PostedEntry reverse(DSLContext tx, UUID entryId) {
+    public PostedEntry reverse(DSLContext tx, UUID entryId, UUID actorId) {
         JournalEntriesRecord original = tx.selectFrom(JOURNAL_ENTRIES).where(JOURNAL_ENTRIES.ID.eq(entryId)).fetchOne();
         if (original == null) {
             throw new InvalidEntryException("no journal entry " + entryId);
@@ -96,7 +97,7 @@ public final class LedgerService {
                 .where(POSTINGS.JOURNAL_ENTRY_ID.eq(entryId))
                 .orderBy(POSTINGS.ID)
                 .fetch(row -> new Posting(row.value1(), Money.of(row.value2(), currency).negate()));
-        return post(tx, new JournalEntryRequest(EntryKind.REVERSAL, currency, entryId, mirror));
+        return post(tx, new JournalEntryRequest(EntryKind.REVERSAL, currency, entryId, mirror, actorId));
     }
 
     /**

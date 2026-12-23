@@ -22,10 +22,12 @@ class LedgerGuardsSpec extends Specification {
 
     @Shared TestDatabase db = TestDatabases.create()
     @Shared UUID alice
+    @Shared UUID actor
     @Shared UUID committedEntry
 
     def setupSpec() {
         alice = customerAccount(db.dsl)
+        actor = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice) as UUID
         committedEntry = db.inTransaction { tx -> fundDirectly(tx, alice, 500) }
     }
 
@@ -128,6 +130,20 @@ class LedgerGuardsSpec extends Specification {
         e.sqlState() == UNIQUE_VIOLATION
     }
 
+    def "a new entry without an actor is rejected"() {
+        when:
+        db.inTransaction { tx ->
+            def entry = UUID.randomUUID()
+            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            insertPosting(tx, entry, SystemAccounts.FUNDING, -500)
+            insertPosting(tx, entry, alice, 500)
+        }
+
+        then:
+        def e = thrown(DataAccessException)
+        e.sqlState() == CHECK_VIOLATION
+    }
+
     def "ledger history can't be changed: #statement"() {
         when:
         db.dsl.execute(statement.replace(":entry", committedEntry.toString()))
@@ -149,7 +165,7 @@ class LedgerGuardsSpec extends Specification {
     }
 
     /** A complete, correct funding written by hand: entry, two postings, both balances. */
-    private static UUID fundDirectly(DSLContext tx, UUID account, long minor) {
+    private UUID fundDirectly(DSLContext tx, UUID account, long minor) {
         def entry = insertEntry(tx, "FUNDING", null)
         insertPosting(tx, entry, SystemAccounts.FUNDING, -minor)
         insertPosting(tx, entry, account, minor)
@@ -162,14 +178,14 @@ class LedgerGuardsSpec extends Specification {
         entry
     }
 
-    private static UUID insertEntry(DSLContext tx, String kind, UUID reverses) {
+    private UUID insertEntry(DSLContext tx, String kind, UUID reverses) {
         def id = UUID.randomUUID()
-        tx.execute("INSERT INTO journal_entries (id, kind, currency, reverses_id) VALUES (?::uuid, ?, 'EUR', ?::uuid)",
-                id, kind, reverses)
+        tx.execute("INSERT INTO journal_entries (id, kind, currency, reverses_id, actor_id) VALUES (?::uuid, ?, 'EUR', ?::uuid, ?::uuid)",
+                id, kind, reverses, actor)
         id
     }
 
-    private static void insertPosting(DSLContext tx, UUID entry, UUID account, long minor, String currency = "EUR") {
+    private void insertPosting(DSLContext tx, UUID entry, UUID account, long minor, String currency = "EUR") {
         tx.execute("INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor) VALUES (?::uuid, ?::uuid, ?, ?)",
                 entry, account, currency, minor)
     }
