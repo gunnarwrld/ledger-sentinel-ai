@@ -82,7 +82,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   row. Acceptable for an operator action; measure in Phase 6.
 - `LedgerModelSpec` runs one operation at a time; concurrency is covered by the concurrency specs, not
   the model. A seed replays exactly only with the same generator code. The spec adds about 40 s to the suite.
-- Idempotency snapshots expire after 7 days and `purge-idempotency` deletes them (V7). Scheduling the
+- Idempotency snapshots expire after 7 days and `purge-idempotency` deletes them (V8). Scheduling the
   command (cron now, Kubernetes CronJob in Phase 6) is still open. `TxRunner` retries aren't logged or
   counted (metrics in Phase 5).
 - Account reads are owner-only, operators included, as the contract says. Revisit if operator tooling
@@ -91,7 +91,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   accounts). The API-level specs (duplicates, overdraft races, hot account) come in Slice 2d.
 - A reversal the receiver can't cover leaves no record anywhere (ADR 0010): tracking such cases needs a
   dispute or case record, not in scope.
-- Fundings record their operator, key, account and amount on an append-only `fundings` row (V7).
+- Fundings record their operator, key, account and amount on an append-only `fundings` row (V8).
   Reversals record theirs on the payment (`reversed_by`). Correlation ids and a fuller audit log are
   still Phase 5 (T7).
 - Each entry costs three balance-trigger checks at commit (one per posting, one for the entry). Fine
@@ -126,9 +126,34 @@ it was served as the table owner without `ALLOW_PRIVILEGED_DB_USER`.
 - `HealthApiSpec` started `serve` on a container nobody had migrated and expected readiness 200. An
   unmigrated database is now (correctly) unready, so its setup runs `migrate` first, like a real
   deployment. Its assertions are unchanged.
+### 2026-12-23 · Review fixes for #13: purge race, roles and upgrade window
+
+Rebased on #15. The migration is now V8 (V7 is #15's grants).
+
+- **High (race):** a duplicate whose snapshot the purge deleted between the conflicting claim and the
+  read got a 500. `Idempotency` now claims again when the snapshot is gone (at most 3 times); the work
+  then meets the permanent backstop and answers `409 IDEMPOTENCY_KEY_EXPIRED`. Fault point
+  `idempotency.after-conflict` lets a spec run the purge in that gap.
+- **High (roles, with #15):** `purge-idempotency` connected as the runtime user, which cannot delete
+  snapshots. It and the new enable/disable commands now connect as `DB_MIGRATION_USER` (as
+  `create-caller` does). V8 grants `payments_app` `SELECT, INSERT` on `fundings`. AI-proposed: the
+  migration user rather than a new dedicated maintenance role, to avoid a third cluster role.
+- **High (upgrade):** a server older than V8 records a funding only in its snapshot. Purge is now off
+  until `enable-idempotency-purge` (table `idempotency_purge_gate`), which first rebuilds missing
+  `fundings` rows and opening keys from the snapshots. Each purge batch also rebuilds the backstops
+  of the rows it deletes, in the same statement. `disable-idempotency-purge` before any rollback.
+- **Verified here:** `./gradlew test` → 204 run / 0 failed; integration specs compile. Against a
+  local PostgreSQL 18.7: purge refused while disabled; enable rebuilt 1 legacy funding; a later
+  legacy funding was rebuilt by the purge batch (2 deleted, 2 `fundings` rows); its retry threw
+  `IdempotencyKeyExpiredException`; `payments_app` funded (fundings grant) and was refused the purge
+  (permission denied); the purge-in-the-gap duplicate ended in `IdempotencyKeyExpiredException`. A
+  populated V6 database migrated to V8 with the funding backfilled.
+- **IMPLEMENTED, runs in CI:** the new `IdempotencyApiSpec`, `IdempotencyPurgeSpec` and
+  `MaintenanceCommandsSpec` features (no Docker here).
+
 ### 2026-12-08 · Idempotency expiry is safe to purge (issue #10)
 
-V7 adds an append-only `fundings` row (operator, key, account, amount) and
+V8 (V7 before the stack was renumbered) adds an append-only `fundings` row (operator, key, account, amount) and
 `accounts.opening_idempotency_key`. Both are backfilled from snapshots that still exist.
 After `purge-idempotency` deletes an expired snapshot, a retry is `409 IDEMPOTENCY_KEY_EXPIRED`
 and does not move money again. Transfers and account opening also send `Location`. The TTL stays
@@ -137,7 +162,7 @@ and does not move money again. Transfers and account opening also send `Location
 **Verification:** `./gradlew test` BUILD SUCCESSFUL (198 run / 0 failed / 0 skipped).
 `./gradlew integrationTest` BUILD SUCCESSFUL in 57 s (356 run / 0 failed / 0 errors), including
 `IdempotencyApiSpec` (purged funding, transfer and account opening, plus 20 concurrent expired
-funding retries), `IdempotencyPurgeSpec` (batches, second run, 42501, V6→V7 backfill) and
+funding retries), `IdempotencyPurgeSpec` (batches, second run, 42501, V6→V8 backfill) and
 `InvariantCheckerSpec`.
 
 ### 2026-12-23 · Review fix for #15: privilege check gates database traffic

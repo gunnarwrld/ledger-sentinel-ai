@@ -46,3 +46,15 @@ FROM idempotency_keys k
 WHERE k.operation = 'account.create'
   AND k.response_status IS NOT NULL
   AND k.resource_id = a.id;
+
+-- The API records and checks fundings as the runtime role (ADR 0011). New columns on accounts are
+-- covered by V7's table-level SELECT and INSERT. Purging runs as the migration user, not the API.
+GRANT SELECT, INSERT ON fundings TO ${appRole};
+
+-- Purge stays off until an operator enables it, after every writer runs this version: an older
+-- binary writes only the snapshot, so purging it would remove the only record of the key.
+-- One row (enabled) or none (disabled). The runtime role has no access.
+CREATE TABLE idempotency_purge_gate (
+  singleton  boolean PRIMARY KEY DEFAULT true CONSTRAINT idempotency_purge_gate_one_row CHECK (singleton),
+  enabled_at timestamptz NOT NULL DEFAULT now()
+);

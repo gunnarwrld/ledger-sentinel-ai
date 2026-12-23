@@ -5,7 +5,9 @@ import static io.paymentslab.support.ApiClient.replayed
 
 import io.paymentslab.app.App
 import io.paymentslab.ledger.InvariantChecker
+import io.paymentslab.payments.Idempotency
 import io.paymentslab.payments.IdempotencyPurge
+import io.paymentslab.platform.FaultInjector
 import io.paymentslab.payments.RequestFingerprint
 import io.paymentslab.support.ApiClient
 import io.paymentslab.support.CallerFixtures
@@ -22,6 +24,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import spock.lang.Shared
 import spock.lang.Specification
 
@@ -47,6 +50,7 @@ class IdempotencyApiSpec extends Specification {
         otherOperator = CallerFixtures.operator(db.dsl)
         alice = CallerFixtures.customer(db.dsl)
         bob = CallerFixtures.customer(db.dsl)
+        IdempotencyPurge.enable(db.dsl)
     }
 
     def cleanupSpec() {
@@ -357,6 +361,39 @@ class IdempotencyApiSpec extends Specification {
         ContractSchemas.violations(json(retry), "Problem") == []
         db.dsl.fetchValue("SELECT count(*) FROM accounts WHERE owner_id = ?::uuid AND opening_idempotency_key = ?",
                 alice.id, key) == 1
+    }
+
+    def "a duplicate whose snapshot is purged between its conflict and its read gets 409, not 500"() {
+        given: "a completed funding whose snapshot has expired"
+        def account = newAccount()
+        def key = newKey()
+        assert fund(operator, key, funding(account, 3_00)).statusCode() == 201
+        db.dsl.execute("UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE idempotency_key = ?", key)
+
+        and: "an app that runs the purge right after the duplicate's claim conflicts"
+        def armed = new AtomicBoolean(true)
+        def purged = []
+        FaultInjector purgeAfterConflict = { String point ->
+            if (point == Idempotency.AFTER_CONFLICT && armed.getAndSet(false)) {
+                purged << IdempotencyPurge.run(db.dsl, 50)
+            }
+        }
+        def racing = App.start(db.appConfig(), purgeAfterConflict)
+        def racingApi = new ApiClient(racing.port())
+
+        when:
+        def duplicate = racingApi.post("/v1/admin/fundings", operator.bearer, key, funding(account, 3_00))
+
+        then:
+        purged == [1]
+        duplicate.statusCode() == 409
+        json(duplicate).code == "IDEMPOTENCY_KEY_EXPIRED"
+        ContractSchemas.violations(json(duplicate), "Problem") == []
+        balance(account) == 3_00
+        fundingEntries(account) == 1
+
+        cleanup:
+        racing?.close()
     }
 
     def "20 concurrent retries of an expired funding key all get 409 and one FUNDING entry"() {

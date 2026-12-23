@@ -114,7 +114,7 @@ public final class HttpApi {
         this.requestedPort = port;
         this.health = health;
         this.db = db;
-        this.idempotency = new Idempotency(new TxRunner(db));
+        this.idempotency = new Idempotency(new TxRunner(db), faults);
         this.transfers = new TransferService(new LedgerService(), accounts, new OutboxWriter(), faults);
         this.http = Service.ignite().ipAddress(bindAddress).port(port);
         // Spark's default handler calls System.exit(100) from a background thread when the

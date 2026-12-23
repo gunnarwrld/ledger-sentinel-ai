@@ -94,7 +94,9 @@ Logs go to stderr, so stdout carries only the command's output. Don't run it whe
 collected as logs. Every POST needs an `Idempotency-Key`; repeating a request with the same key
 returns the stored response instead of doing the work twice. Snapshots are kept for 7 days.
 `./gradlew run --args=purge-idempotency` deletes the expired ones; the transfer, funding or account
-they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. A customer opens an account:
+they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. Purge connects as
+`DB_MIGRATION_USER` and stays off until `./gradlew run --args=enable-idempotency-purge` has run, once
+no server older than schema version 8 can write (`disable-idempotency-purge` before a rollback). A customer opens an account:
 
 ```bash
 curl -s -H "Authorization: Bearer $API_KEY" -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" -d '{"currency":"EUR"}' localhost:8080/v1/accounts
