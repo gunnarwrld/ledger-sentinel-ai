@@ -288,6 +288,30 @@ to V8 (V5 created it).
   clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
   `OpenApiContractSpec` (3) pass.
 
+### 2026-12-23 · Review fixes for #21, round 2: purge fixtures on V11, I11 history, cutover
+
+Review findings: (High) four `IdempotencyPurgeSpec` cases failed in setup on V11 (actor-less journal
+inserts, 23514); (Medium) a pre-V11 build cannot post once V11 runs, and the cutover was not
+written down; (Medium) a FUNDING entry written outside the API before V8 (no snapshot) migrated into
+a permanent I11 violation; (Low) no test that an actor-less funding between V7 and V11 is not I9b;
+V11's comment on old fundings was stale.
+
+- The `fundings` guard fixture names its actor. The older-server feature now runs on a database
+  migrated to V8 only, writes with the V7 server's captured SQL as `payments_app`, then upgrades to
+  the latest version before this version's retry is refused; it ends with the whole invariant list.
+  Assertions are unchanged; two were added (balance 800, invariants clean).
+- I11 exempts a FUNDING entry that has no `fundings` row and was created before V8 was installed
+  (such an entry never had a key; its operator is unknown and its actor stays NULL). Every funding
+  since V8 still needs exactly one row. AI-proposed; listed for the owner.
+- README "Upgrading a database that has data": V11 cutover (drain, back up, migrate, start V11
+  builds), forward-only, and a stopgap for an unavoidable rollback (drop the actor constraint; I9b
+  lists what the old build posts).
+- **Verified here** (local PostgreSQL 16.16): `IdempotencyPurgeSpec` 11/11 (round 1 on V11: 4 failed in
+  setup); `JournalActorMigrationSpec` 2/2: a V6 database with an API funding (snapshot), an outside
+  funding (none), a transfer and a reversal migrates with an empty invariant list; with the old I11
+  query it reports I11 for the outside funding; the V7–V11 funding feature reports I9b with a V7
+  cutoff. `InvariantCheckerSpec` 10/10 (a post-V8 FUNDING without a row is still I11).
+
 ### 2026-12-23 · #21 rebased on the review fixes
 
 The migration is now V11. `InvariantChecker` I9b compares against V11's install time (it was V7), so

@@ -1,6 +1,8 @@
 package io.paymentslab.db
 
+import io.paymentslab.ledger.InvariantChecker
 import io.paymentslab.ledger.SystemAccounts
+import io.paymentslab.platform.DbRoles
 import io.paymentslab.platform.Migrations
 import io.paymentslab.support.TestDatabase
 import io.paymentslab.support.TestDatabases
@@ -10,7 +12,9 @@ import spock.lang.Specification
 
 /**
  * V11 adds journal_entries.actor_id. Transfers and reversals already name their caller on the
- * payment, so those rows can be back-filled. Fundings from before V11 stay NULL.
+ * payment, so those rows can be back-filled. Fundings from before V11 stay NULL. After the upgrade
+ * every invariant holds, including I11 for a pre-V8 funding written outside the API (no snapshot,
+ * so no fundings row) and I9b for a funding posted between V7 and V11 (no actor, but before V11).
  */
 class JournalActorMigrationSpec extends Specification {
 
@@ -21,7 +25,7 @@ class JournalActorMigrationSpec extends Specification {
     }
 
     def "V11 back-fills transfer and reversal actors, leaves old fundings NULL, and keeps append-only triggers on"() {
-        given: "a V6 database with one funding, one posted transfer and one reversal"
+        given: "a V6 database with an API funding (its snapshot), a funding written outside the API (no snapshot), a posted transfer and a reversal"
         Flyway.configure()
                 .dataSource(database.dataSource)
                 .locations("classpath:db/migration")
@@ -35,6 +39,7 @@ class JournalActorMigrationSpec extends Specification {
         def aliceAccount = insertAccount(db, alice)
         def bobAccount = insertAccount(db, bob)
         def funding = UUID.randomUUID()
+        def apiFunding = UUID.randomUUID()
         def transfer = UUID.randomUUID()
         def reversal = UUID.randomUUID()
         def payment = UUID.randomUUID()
@@ -48,6 +53,18 @@ class JournalActorMigrationSpec extends Specification {
                         funding, SystemAccounts.FUNDING, funding, aliceAccount)
                 sql(connection, "UPDATE accounts SET balance_minor = balance_minor - 10000 WHERE id = ?::uuid", SystemAccounts.FUNDING)
                 sql(connection, "UPDATE accounts SET balance_minor = balance_minor + 10000 WHERE id = ?::uuid", aliceAccount)
+
+                // What POST /v1/admin/fundings wrote at V6: the entry, its postings and the snapshot.
+                sql(connection, "INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", apiFunding)
+                sql(connection, """INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
+                                   VALUES (?::uuid, ?::uuid, 'EUR', -2500), (?::uuid, ?::uuid, 'EUR', 2500)""",
+                        apiFunding, SystemAccounts.FUNDING, apiFunding, bobAccount)
+                sql(connection, "UPDATE accounts SET balance_minor = balance_minor - 2500 WHERE id = ?::uuid", SystemAccounts.FUNDING)
+                sql(connection, "UPDATE accounts SET balance_minor = balance_minor + 2500 WHERE id = ?::uuid", bobAccount)
+                sql(connection, """INSERT INTO idempotency_keys
+                                   (caller_id, operation, idempotency_key, request_hash, response_status, response_body, resource_id)
+                                   VALUES (?::uuid, 'funding.create', 'v6-funding-key', ?, 201, '{}', ?::uuid)""",
+                        operator, new byte[32], apiFunding)
 
                 sql(connection, "INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'TRANSFER', 'EUR')", transfer)
                 sql(connection, """INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
@@ -84,6 +101,7 @@ class JournalActorMigrationSpec extends Specification {
         then:
         result.success
         actorOf(db, funding) == null
+        actorOf(db, apiFunding) == null
         actorOf(db, transfer) == alice
         actorOf(db, reversal) == operator
         db.fetchValue("""
@@ -91,6 +109,48 @@ class JournalActorMigrationSpec extends Specification {
                 WHERE tgname IN ('journal_entries_append_only', 'journal_entries_no_truncate',
                                  'postings_append_only', 'postings_no_truncate')
                   AND tgenabled IN ('O', 'A')""") == 4
+
+        and: "V8 rebuilt the API funding's record from its snapshot; the other has none to rebuild from"
+        fundingOperator(db, apiFunding) == operator
+        fundingOperator(db, funding) == null
+
+        and: "every invariant holds after the upgrade"
+        new InvariantChecker().check(db) == []
+    }
+
+    def "a funding posted between V7 and V11 has no actor, and that is not an I9b violation"() {
+        given: "a database at V10 and a funding made through this schema (with its fundings row)"
+        def target = TestDatabases.createEmpty()
+        Flyway.configure().dataSource(target.dataSource).locations("classpath:db/migration")
+                .placeholders([appRole: DbRoles.APP]).target("10").load().migrate()
+        def db = target.dsl
+        def operator = insertCaller(db, "OPERATOR")
+        def account = insertAccount(db, insertCaller(db, "CUSTOMER"))
+        def entry = UUID.randomUUID()
+        target.inTransaction { tx ->
+            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'EUR', -900), (?::uuid, ?::uuid, 'EUR', 900)""",
+                    entry, SystemAccounts.FUNDING, entry, account)
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor - 900 WHERE id = ?::uuid", SystemAccounts.FUNDING)
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor + 900 WHERE id = ?::uuid", account)
+            tx.execute("""INSERT INTO fundings (journal_entry_id, operator_id, idempotency_key, account_id, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'v10-funding-key', ?::uuid, 900)""", entry, operator, account)
+        }
+
+        when:
+        Migrations.migrate(target.dataSource)
+
+        then:
+        actorOf(db, entry) == null
+        new InvariantChecker().check(db) == []
+
+        cleanup:
+        target?.close()
+    }
+
+    private static UUID fundingOperator(def db, UUID entryId) {
+        db.fetchValue("SELECT operator_id FROM fundings WHERE journal_entry_id = ?::uuid", entryId) as UUID
     }
 
     private static UUID insertCaller(def db, String role) {

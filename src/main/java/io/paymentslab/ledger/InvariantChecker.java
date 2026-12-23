@@ -13,8 +13,8 @@ import org.jooq.Record;
  * result means every check passed. I12 checks that a payment which moved money names an entry
  * that moves exactly its amount from its source to its destination.
  *
- * <p>I9b reads {@code flyway_schema_history}, which {@code payments_app} may not read (V7): run the
- * checker as the migration user (the table owner), as the specs do.
+ * <p>I9b and I11 read {@code flyway_schema_history}, which {@code payments_app} may not read (V7): run
+ * the checker as the migration user (the table owner), as the specs do.
  */
 public final class InvariantChecker {
 
@@ -52,11 +52,20 @@ public final class InvariantChecker {
                     "journal_entries_append_only", "journal_entries_no_truncate",
                     "postings_append_only", "postings_no_truncate",
                     "fundings_append_only", "fundings_no_truncate")),
+            // Every funding since V8 has its fundings row (the key's permanent backstop). V8 built rows
+            // for older fundings from their snapshots. An older FUNDING entry with no snapshot was written
+            // outside the API: it never had a key to protect and its operator is unknown (actor_id stays
+            // NULL, V11), so it is exempt instead of failing this check forever. Missing V8 history
+            // exempts nothing.
             new Check("I11", "FUNDING entry without exactly one fundings row", """
                     SELECT e.id::text
                     FROM journal_entries e
                     WHERE e.kind = 'FUNDING'
-                      AND (SELECT count(*) FROM fundings f WHERE f.journal_entry_id = e.id) <> 1"""),
+                      AND (SELECT count(*) FROM fundings f WHERE f.journal_entry_id = e.id) <> 1
+                      AND NOT (
+                        NOT EXISTS (SELECT 1 FROM fundings f WHERE f.journal_entry_id = e.id)
+                        AND e.created_at < coalesce(
+                            (SELECT installed_on FROM flyway_schema_history WHERE version = '8'), '-infinity'))"""),
             // A balanced reversal for the wrong amount passes every check above. The two EXCEPT ALLs
             // compare the multisets of (account, amount) in both directions.
             new Check("I9", "reversal doesn't mirror the entry it reverses", """
