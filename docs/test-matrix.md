@@ -135,5 +135,7 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | As `payments_app`, `UPDATE postings`, `DELETE FROM journal_entries`, `TRUNCATE postings`, `ALTER TABLE postings DISABLE TRIGGER`, `UPDATE accounts.allow_negative`, `UPDATE payments.amount_minor`, `INSERT INTO callers` and `SELECT flyway_schema_history` fail with SQLSTATE 42501 | `RuntimeRoleSpec` | integration | VERIFIED |
 | As `payments_app`, a funding, a transfer, a reversal and an account opening succeed through the API; `InvariantChecker` reports nothing afterwards | `RuntimeRoleSpec` | integration | VERIFIED |
 | `serve` refuses the table owner and accepts `payments_app`; `ALLOW_PRIVILEGED_DB_USER=true` lets the owner start | `RuntimeRoleSpec` | integration | VERIFIED |
+| The privilege check gates database traffic: pending while PostgreSQL is down, opens once it passes, stays closed once it refuses | `RuntimeDbUserGateSpec` | unit | VERIFIED |
+| Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
 
 Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.

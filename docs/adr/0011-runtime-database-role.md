@@ -24,8 +24,11 @@ do not own the tables.
   `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD`, which fall back to the runtime credentials.
   `create-caller` stays on the owner because the runtime role cannot insert into `callers`.
 - At startup, `serve` refuses a superuser or the owner of `journal_entries` unless
-  `ALLOW_PRIVILEGED_DB_USER=true`. If PostgreSQL cannot be queried, the check is logged and skipped
-  so a down database is still reported by readiness.
+  `ALLOW_PRIVILEGED_DB_USER=true`. If PostgreSQL cannot be queried, the process still starts (liveness
+  answers) but no database traffic is allowed: `RuntimeDbUserGate` keeps `/v1` at 503
+  `DEPENDENCY_UNAVAILABLE` and readiness at 503, and reruns the check on the next probe or request.
+  Once it passes, traffic flows; if it refuses the user after recovery, traffic stays blocked until
+  restart and the refusal is logged with the user's name.
 
 ## Consequences
 

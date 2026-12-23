@@ -49,6 +49,16 @@ final class TestDatabase implements AutoCloseable {
                 username, password, allowPrivileged)
     }
 
+    /** {@link #appConfig} and {@link #ownerAppConfig} through another JDBC URL (for example a {@link TcpRelay}). */
+    AppConfig appConfigVia(String url) {
+        new AppConfig("127.0.0.1", 0, url, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, 4, UNUSED_REDIS,
+                username, password, false)
+    }
+
+    AppConfig ownerAppConfigVia(String url) {
+        new AppConfig("127.0.0.1", 0, url, username, password, 4, UNUSED_REDIS, username, password, false)
+    }
+
     @Override
     void close() {
         dataSource.close()

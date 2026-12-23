@@ -8,6 +8,8 @@ import io.paymentslab.platform.DbRoles
 import io.paymentslab.platform.RuntimeDbUser
 import io.paymentslab.support.ApiClient
 import io.paymentslab.support.CallerFixtures
+import io.paymentslab.support.LogCapture
+import io.paymentslab.support.TcpRelay
 import io.paymentslab.support.TestDatabase
 import io.paymentslab.support.TestDatabases
 import org.jooq.DSLContext
@@ -114,5 +116,81 @@ class RuntimeRoleSpec extends Specification {
 
         cleanup:
         app?.close()
+    }
+
+    def "owner configured while PostgreSQL is down: liveness stays up, and after recovery no database traffic is served"() {
+        App app = null
+        def relay = TcpRelay.inFrontOf(db.jdbcUrl)
+        def operator = CallerFixtures.operator(db.dsl)
+        def keysBefore = db.dsl.fetchCount(DSL.table("idempotency_keys"))
+        def logs = new LogCapture("io.paymentslab")
+        relay.down()
+
+        when: "serve starts as the owner, without the override, while PostgreSQL is unreachable"
+        app = App.start(db.ownerAppConfigVia(TcpRelay.relayUrl(db.jdbcUrl, relay.port())))
+        def api = new ApiClient(app.port())
+        def liveWhileDown = api.get("/health/live", null)
+        def readyWhileDown = api.get("/health/ready", null)
+        def readWhileDown = api.get("/v1/accounts/${UUID.randomUUID()}", operator.bearer)
+
+        then: "the process runs, but nothing reaches the database"
+        liveWhileDown.statusCode() == 200
+        readyWhileDown.statusCode() == 503
+        readWhileDown.statusCode() == 503
+        json(readWhileDown).code == "DEPENDENCY_UNAVAILABLE"
+
+        when: "PostgreSQL comes back, and a readiness probe gets the check to run"
+        relay.up()
+        def ready = api.get("/health/ready", null)
+        for (int i = 0; i < 50 && !logs.text().contains("database traffic blocked"); i++) {
+            Thread.sleep(200)
+            ready = api.get("/health/ready", null)
+        }
+        def read = api.get("/v1/accounts/${UUID.randomUUID()}", operator.bearer)
+        def funding = api.post("/v1/admin/fundings", operator.bearer, UUID.randomUUID().toString(),
+                """{"accountId":"${UUID.randomUUID()}","amountMinor":100,"currency":"EUR"}""")
+        def live = api.get("/health/live", null)
+
+        then: "the check runs again and refuses the owner: unready, every /v1 request 503, nothing stored"
+        logs.text().contains("database traffic blocked: refusing to serve as database user")
+        ready.statusCode() == 503
+        read.statusCode() == 503
+        json(read).code == "DEPENDENCY_UNAVAILABLE"
+        funding.statusCode() == 503
+        db.dsl.fetchCount(DSL.table("idempotency_keys")) == keysBefore
+        live.statusCode() == 200
+
+        cleanup:
+        app?.close()
+        relay?.close()
+        logs?.close()
+    }
+
+    def "payments_app configured while PostgreSQL is down is served once PostgreSQL is back (control)"() {
+        App app = null
+        def relay = TcpRelay.inFrontOf(db.jdbcUrl)
+        def alice = CallerFixtures.customer(db.dsl)
+        relay.down()
+
+        when:
+        app = App.start(db.appConfigVia(TcpRelay.relayUrl(db.jdbcUrl, relay.port())))
+        def api = new ApiClient(app.port())
+        def readWhileDown = api.get("/v1/accounts/${UUID.randomUUID()}", alice.bearer)
+        relay.up()
+        def ready = api.get("/health/ready", null)
+        for (int i = 0; i < 50 && ready.statusCode() != 200; i++) {
+            Thread.sleep(200)
+            ready = api.get("/health/ready", null)
+        }
+        def opened = api.post("/v1/accounts", alice.bearer, UUID.randomUUID().toString(), '{"currency":"EUR"}')
+
+        then:
+        readWhileDown.statusCode() == 503
+        ready.statusCode() == 200
+        opened.statusCode() == 201
+
+        cleanup:
+        app?.close()
+        relay?.close()
     }
 }

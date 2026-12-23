@@ -106,6 +106,25 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-23 · Review fix for #15: privilege check gates database traffic
+
+Review finding (High): when PostgreSQL was down at startup, `serve` skipped the only privilege check, so
+the owner could be served once the pool reconnected, without `ALLOW_PRIVILEGED_DB_USER`.
+
+- `RuntimeDbUserGate` holds the check's result. A refused user still fails startup. A database that
+  cannot be queried leaves the gate closed: liveness answers, readiness and every `/v1` request
+  (authentication included) get 503 `DEPENDENCY_UNAVAILABLE`, and the next probe or request reruns the
+  check. Passed once, it stays open; refused after recovery, it stays closed and logs the user's name.
+- ADR 0011's decision text and the test matrix describe the new behaviour.
+- **Verified here:** `./gradlew test` → 204 run / 0 failed (new `RuntimeDbUserGateSpec`: 4 features).
+  Smoke run against a local PostgreSQL 18.7 started after the app: as the superuser, `/health/live`
+  200 throughout; after recovery `/health/ready` and `/v1/accounts/{id}` stayed 503 and the log
+  showed `database traffic blocked: refusing to serve as database user postgres`. As `payments_app`,
+  `/v1` answered 401 for an unknown key after recovery (traffic allowed).
+- **IMPLEMENTED, runs in CI:** two `RuntimeRoleSpec` features drive the same sequence through a TCP
+  relay in front of the test container (owner refused after recovery, nothing stored; `payments_app`
+  served). Not run here: no Docker on this machine.
+
 ### 2026-12-08 · Request body limits and `Error`s (issue #11)
 
 Specified in GitHub issue #11. POST bodies are limited from `Content-Length` before the body is read, and `Error`s that Spark does not catch become the generic 500.

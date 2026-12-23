@@ -18,10 +18,10 @@ public final class RuntimeDbUser {
 
     /**
      * Throws when {@code current_user} is a superuser or owns {@code journal_entries}, unless
-     * {@code allowPrivileged} is set. A database that cannot be queried is logged and skipped:
-     * readiness reports it, and the process is still allowed to start.
+     * {@code allowPrivileged} is set. Returns {@code false} when the database cannot be queried:
+     * nothing was verified, so {@link RuntimeDbUserGate} keeps database traffic blocked and retries.
      */
-    public static void requireUnprivileged(DSLContext db, boolean allowPrivileged) {
+    public static boolean requireUnprivileged(DSLContext db, boolean allowPrivileged) {
         Record row;
         try {
             row = db.fetchOne("""
@@ -39,8 +39,8 @@ public final class RuntimeDbUser {
                     WHERE r.rolname = current_user
                     """);
         } catch (DataAccessException e) {
-            log.warn("database privilege check skipped because PostgreSQL could not be queried ({})", e.getMessage());
-            return;
+            log.warn("database privilege check pending: PostgreSQL could not be queried ({})", e.getMessage());
+            return false;
         }
         if (row == null) {
             throw new IllegalStateException("refusing to serve: current database user is not visible in pg_roles");
@@ -49,12 +49,12 @@ public final class RuntimeDbUser {
         boolean superuser = Boolean.TRUE.equals(row.get(1, Boolean.class));
         boolean ownsJournal = Boolean.TRUE.equals(row.get(2, Boolean.class));
         if (!superuser && !ownsJournal) {
-            return;
+            return true;
         }
         if (allowPrivileged) {
             log.warn("serving as privileged database user {} (superuser={}, owns journal_entries={}); ALLOW_PRIVILEGED_DB_USER is set",
                     user, superuser, ownsJournal);
-            return;
+            return true;
         }
         throw new IllegalStateException("refusing to serve as database user " + user
                 + ": the runtime role must not be a superuser or own journal_entries"
