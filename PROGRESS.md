@@ -288,6 +288,32 @@ to V8 (V5 created it).
   clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
   `OpenApiContractSpec` (3) pass.
 
+### 2026-12-23 · Review fixes for #21, round 3: evidence instead of dates, one upgrade procedure
+
+Review findings (High): (1) I11 exempted every FUNDING entry older than V8's install time and I9b
+every entry older than V11's, so a lost `fundings` row, a backdated entry, another session time zone
+(`installed_on` has no zone) or missing history went unseen. (2) A V7 writer's funding on V8 failed
+I11 forever while purge stayed off. (3) The rollback text offered a restore after traffic and a
+constraint-drop shortcut.
+
+- V8 (in #13) lists by id the FUNDING entries no snapshot names (`fundings_without_key`). V11 first
+  rebuilds the backstops of snapshots an older server left (as `enable-idempotency-purge` does), then
+  lists by id the entries left without an actor (`journal_entries_without_actor`). Both lists are
+  append-only. I11 and I9b exempt only those ids; if a list is missing they report it and exempt
+  nothing. I9b also reports a missing actor constraint. AI-proposed.
+- README: one procedure from `main` to this build (V7–V11 in one `migrate`); restore only while the
+  write fingerprint is unchanged; the constraint-drop shortcut is gone.
+- **Verified here** (integration, local PostgreSQL 16.16): `UpgradeEvidenceSpec`, six features (lost
+  matched row before and after V11, backdated entries, zones UTC−12/UTC+14 and deleted history rows,
+  missing evidence, a V7 writer's late funding). All six fail on the round-2 checker and V11.
+- **Rehearsed here** (local PostgreSQL 16.16, the `main` build and this build from `installDist`): a
+  V6 database written through `main`'s API (two accounts, a funding, two transfers, a reversal) plus a
+  funding written outside the API; README steps 1–5 (no other session, fingerprint, `pg_dump`, role,
+  `migrate` to 11, `check-invariants` exit 0, one id in each list as expected); a restore at step 6
+  (fingerprint unchanged, `pg_restore`, schema back at 6, the `main` build serves alice's balance 4000);
+  steps 1–7 again, this build ready (200) as `payments_app`, a transfer POSTED and a funding 201,
+  `check-invariants` exit 0, and the fingerprint moved, so step 6 would now refuse a restore.
+
 ### 2026-12-23 · Review fixes for #21, round 2: purge fixtures on V11, I11 history, cutover
 
 Review findings: (High) four `IdempotencyPurgeSpec` cases failed in setup on V11 (actor-less journal

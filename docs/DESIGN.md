@@ -401,6 +401,7 @@ CREATE TABLE journal_entries (
   currency    char(3) NOT NULL,
   reverses_id uuid UNIQUE REFERENCES journal_entries(id),   -- at most one reversal per entry
   actor_id    uuid REFERENCES callers(id),                  -- who posted it (V11; T7). Required on new rows.
+                                                            -- V11 lists by id the entries left without one (journal_entries_without_actor); I9b exempts only those.
   created_at  timestamptz NOT NULL DEFAULT now(),
   CHECK ((kind = 'REVERSAL') = (reverses_id IS NOT NULL))
 );

@@ -59,7 +59,8 @@ class MaintenanceCommandsSpec extends Specification {
         target.dsl.execute("INSERT INTO accounts (id, owner_id, kind, currency) VALUES (?::uuid, ?::uuid, 'CUSTOMER', 'EUR')",
                 account, owner.id)
         target.inTransaction { tx ->
-            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            tx.execute("INSERT INTO journal_entries (id, kind, currency, actor_id) VALUES (?::uuid, 'FUNDING', 'EUR', ?::uuid)",
+                    entry, owner.id)
             tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
                     VALUES (?::uuid, '00000000-0000-0000-0000-000000000001', 'EUR', -100), (?::uuid, ?::uuid, 'EUR', 100)""",
                     entry, entry, account)
