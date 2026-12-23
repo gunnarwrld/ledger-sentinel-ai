@@ -120,4 +120,10 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 
 **Phase 2 is complete:** every row above is VERIFIED.
 
+## Follow-up
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| Hikari's 1 s acquire timeout (pool exhausted) returns 503 `DEPENDENCY_UNAVAILABLE` with `Retry-After: 1`, not a generic 500; the waiting transfer then posts once and a duplicate replays it | `PoolExhaustionApiSpec` | integration | VERIFIED |
+
 Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.

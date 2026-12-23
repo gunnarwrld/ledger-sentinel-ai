@@ -69,6 +69,12 @@ final class ApiException extends RuntimeException {
                 "The accounts involved are busy. Nothing was changed; retry shortly.", null, 1);
     }
 
+    /** The pool waited out its acquire timeout. Nothing was committed; the client should retry. */
+    static ApiException dependencyUnavailable() {
+        return new ApiException(503, "Service Unavailable", "DEPENDENCY_UNAVAILABLE",
+                "A dependency is unavailable. Nothing was changed; retry shortly.", null, 1);
+    }
+
     static ApiException invalidAccountCombination(String detail) {
         return of(422, "Unprocessable Content", "INVALID_ACCOUNT_COMBINATION", detail);
     }
