@@ -96,7 +96,10 @@ returns the stored response instead of doing the work twice. Snapshots are kept 
 `./gradlew run --args=purge-idempotency` deletes the expired ones; the transfer, funding or account
 they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. Purge connects as
 `DB_MIGRATION_USER` and stays off until `./gradlew run --args=enable-idempotency-purge` has run, once
-no server older than schema version 8 can write (`disable-idempotency-purge` before a rollback). A customer opens an account:
+every server runs schema version 8 or later. `disable-idempotency-purge` waits for a running batch and
+no batch starts after it. Rolling back to a server older than V8 after a purge stays safe for money: V8
+refuses, at commit, any snapshot that reuses a key whose funding or account already exists, so such a
+server's retry of a purged key fails instead of moving money again. A customer opens an account:
 
 ```bash
 curl -s -H "Authorization: Bearer $API_KEY" -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" -d '{"currency":"EUR"}' localhost:8080/v1/accounts

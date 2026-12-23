@@ -1,5 +1,6 @@
 package io.paymentslab.payments;
 
+import io.paymentslab.platform.FaultInjector;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
@@ -10,10 +11,12 @@ import org.slf4j.LoggerFactory;
  * {@code fundings}, {@code accounts.opening_idempotency_key}) are left in place, so a retry after
  * purge is {@code 409 IDEMPOTENCY_KEY_EXPIRED} rather than a second movement of money.
  *
- * <p>Purge is off until {@link #enable} runs. Enable it only once no server older than V8 can write:
- * such a server records a funding or an account opening only in its snapshot, and answers a retry
- * from the snapshot alone, so purging would let the key move money again. {@link #disable} it before
- * rolling back to such a server.
+ * <p>Purge is off until {@link #enable} runs. Enable it once every server runs V8 or later. A server
+ * older than V8 records a funding or an account opening only in its snapshot and answers a retry from
+ * the snapshot alone. Each batch turns such a snapshot into its backstop in the statement that deletes
+ * it, and V8's {@code idempotency_key_not_expired} check refuses, at commit, an older server's retry of
+ * a key whose snapshot is gone. {@link #disable} waits for a running batch (each batch holds the gate
+ * row {@code FOR SHARE}), and no batch starts after it returns.
  *
  * <p>Run as the migration user ({@code DB_MIGRATION_USER}): the API's role cannot delete snapshots
  * (ADR 0011). Commands: {@code enable-idempotency-purge}, {@code purge-idempotency},
@@ -22,6 +25,12 @@ import org.slf4j.LoggerFactory;
 public final class IdempotencyPurge {
 
     private static final Logger log = LoggerFactory.getLogger(IdempotencyPurge.class);
+
+    /** Fault point inside a batch's transaction, after the gate row is locked (specs only). */
+    public static final String IN_BATCH = "idempotency-purge.in-batch";
+
+    /** Fault point between two batches, after the first has committed (specs only). */
+    public static final String BETWEEN_BATCHES = "idempotency-purge.between-batches";
 
     /** Fills missing backstops from the snapshots in {@code source} (a table or CTE of idempotency_keys rows). */
     private static String reconcileFundings(String source) {
@@ -68,6 +77,7 @@ public final class IdempotencyPurge {
         });
     }
 
+    /** Waits for a running batch to commit; no batch starts after this returns. */
     public static void disable(DSLContext db) {
         db.execute("DELETE FROM idempotency_purge_gate");
         log.info("idempotency purge disabled");
@@ -80,13 +90,18 @@ public final class IdempotencyPurge {
     /**
      * Deletes every snapshot with {@code expires_at < now()} and a stored response. Rows still in
      * flight (no response) and unexpired rows stay. Each batch first fills any missing backstop from
-     * the snapshots it is about to delete, in the same statement. Safe to run twice: the second run
-     * deletes nothing.
+     * the snapshots it is about to delete, in the same statement. Each batch is its own transaction
+     * and first locks the gate row {@code FOR SHARE}; if purge was disabled meanwhile, the run stops
+     * there. Safe to run twice: the second run deletes nothing.
      *
      * @return how many snapshots were deleted
      * @throws IllegalStateException if purge has not been enabled
      */
     public static int run(DSLContext db, int batchSize) {
+        return run(db, batchSize, FaultInjector.NONE);
+    }
+
+    public static int run(DSLContext db, int batchSize, FaultInjector faults) {
         if (batchSize < 1) {
             throw new IllegalArgumentException("batchSize must be at least 1");
         }
@@ -97,21 +112,38 @@ public final class IdempotencyPurge {
         int total = 0;
         int deleted;
         do {
-            deleted = db.execute("""
-                    WITH batch AS (
-                      SELECT ctid AS row_id, caller_id, operation, idempotency_key, response_status, resource_id
-                      FROM idempotency_keys
-                      WHERE expires_at < now() AND response_status IS NOT NULL
-                      ORDER BY expires_at
-                      LIMIT ?
-                      FOR UPDATE SKIP LOCKED),
-                    funded AS (%s RETURNING 1),
-                    opened AS (%s RETURNING 1)
-                    DELETE FROM idempotency_keys WHERE ctid IN (SELECT row_id FROM batch)"""
-                    .formatted(reconcileFundings("batch"), reconcileOpenings("batch")), batchSize);
+            if (total > 0) {
+                faults.at(BETWEEN_BATCHES);
+            }
+            deleted = db.transactionResult(c -> batch(DSL.using(c), batchSize, faults));
+            if (deleted < 0) {
+                log.info("idempotency purge was disabled while running; stopped after {} snapshot(s)", total);
+                return total;
+            }
             total += deleted;
         } while (deleted > 0);
         log.info("purged {} expired idempotency snapshot(s)", total);
         return total;
+    }
+
+    /** One batch in the caller's transaction; -1 when the gate is closed. */
+    private static int batch(DSLContext tx, int batchSize, FaultInjector faults) {
+        boolean open = tx.fetchOptional("SELECT 1 FROM idempotency_purge_gate FOR SHARE").isPresent();
+        if (!open) {
+            return -1;
+        }
+        faults.at(IN_BATCH);
+        return tx.execute("""
+                WITH batch AS (
+                  SELECT ctid AS row_id, caller_id, operation, idempotency_key, response_status, resource_id
+                  FROM idempotency_keys
+                  WHERE expires_at < now() AND response_status IS NOT NULL
+                  ORDER BY expires_at
+                  LIMIT ?
+                  FOR UPDATE SKIP LOCKED),
+                funded AS (%s RETURNING 1),
+                opened AS (%s RETURNING 1)
+                DELETE FROM idempotency_keys WHERE ctid IN (SELECT row_id FROM batch)"""
+                .formatted(reconcileFundings("batch"), reconcileOpenings("batch")), batchSize);
     }
 }

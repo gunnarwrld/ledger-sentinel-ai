@@ -126,6 +126,28 @@ it was served as the table owner without `ALLOW_PRIVILEGED_DB_USER`.
 - `HealthApiSpec` started `serve` on a container nobody had migrated and expected readiness 200. An
   unmigrated database is now (correctly) unready, so its setup runs `migrate` first, like a real
   deployment. Its assertions are unchanged.
+### 2026-12-23 · Review fixes for #13, round 2: rollback after purge, disable during a batch
+
+Review findings (both High): (1) after a purge, a server older than V8 claims the purged key again and
+credits twice (it writes no `fundings` row and answers retries from the snapshot only); disabling first
+did not help. (2) `run` checked the gate once, so a batch could still delete after `disable` returned.
+
+- V8 (not merged, edited in place) adds `idempotency_key_not_expired`, a deferred constraint trigger on
+  `idempotency_keys` inserts, the same pattern as V4's `idempotency_keys_have_response`. At commit it
+  refuses (23505) a snapshot whose key already has a `fundings` row or an account opening for another
+  resource. This version's writers look the backstop up first and roll back with 409, so they never
+  reach it; a first use and a normal replay are unaffected. AI-proposed: make the old writer safe
+  rather than refuse it outright, so a rollback keeps serving new keys.
+- `IdempotencyPurge.run` runs each batch in its own transaction, which first locks the gate row
+  `FOR SHARE` and stops if it is gone. `disable`'s DELETE therefore waits for a running batch.
+- **Verified here** (integration specs, local PostgreSQL 16.16): four new `IdempotencyPurgeSpec`
+  features. Two replay the V7 server's own statements (captured from PostgreSQL's statement log while
+  #15's FundingApiSpec and AccountCreationApiSpec ran) as `payments_app` on a database at V8: fund or
+  open under K, purge, retry K. Without the V8 check both retries commit (second credit, second
+  account); with it the commit is refused and balance and accounts are unchanged. Two use new fault
+  points: disable between batches → 1 deleted, 2 kept (3 deleted before the fix); disable during a
+  batch is seen waiting on the lock (did not wait before the fix). All 11 features pass.
+
 ### 2026-12-23 · Review fixes for #13: purge race, roles and upgrade window
 
 Rebased on #15. The migration is now V8 (V7 is #15's grants).

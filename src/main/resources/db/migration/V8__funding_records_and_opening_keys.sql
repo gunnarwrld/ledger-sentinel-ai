@@ -47,13 +47,49 @@ WHERE k.operation = 'account.create'
   AND k.response_status IS NOT NULL
   AND k.resource_id = a.id;
 
+-- A writer older than V8 records a funding or an opening only in its snapshot and answers a retry
+-- from the snapshot alone. Once purge has deleted a snapshot, such a writer would claim the key again
+-- and move money twice. This check closes that for every writer, old or new: at commit, a snapshot
+-- created in this transaction may not reuse a key whose permanent backstop belongs to another
+-- resource. It is deferred so that this version's writers, which look the backstop up before any
+-- write and roll back with 409 IDEMPOTENCY_KEY_EXPIRED, never reach it. A first use of a key, and a
+-- replay that finds its snapshot (ON CONFLICT DO NOTHING inserts nothing), are unaffected.
+CREATE FUNCTION idempotency_key_not_expired() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  created uuid;
+BEGIN
+  SELECT k.resource_id INTO created
+  FROM idempotency_keys k
+  WHERE k.caller_id = NEW.caller_id AND k.operation = NEW.operation AND k.idempotency_key = NEW.idempotency_key;
+  IF NEW.operation = 'funding.create' AND EXISTS (
+       SELECT 1 FROM fundings f
+       WHERE f.operator_id = NEW.caller_id AND f.idempotency_key = NEW.idempotency_key
+         AND f.journal_entry_id IS DISTINCT FROM created)
+  OR NEW.operation = 'account.create' AND EXISTS (
+       SELECT 1 FROM accounts a
+       WHERE a.owner_id = NEW.caller_id AND a.opening_idempotency_key = NEW.idempotency_key
+         AND a.id IS DISTINCT FROM created) THEN
+    RAISE EXCEPTION 'idempotency key already used for %; its snapshot has expired', NEW.operation
+      USING ERRCODE = 'unique_violation', CONSTRAINT = 'idempotency_key_expired';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+CREATE CONSTRAINT TRIGGER idempotency_key_not_expired
+  AFTER INSERT ON idempotency_keys
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION idempotency_key_not_expired();
+
 -- The API records and checks fundings as the runtime role (ADR 0011). New columns on accounts are
 -- covered by V7's table-level SELECT and INSERT. Purging runs as the migration user, not the API.
 GRANT SELECT, INSERT ON fundings TO ${appRole};
 
 -- Purge stays off until an operator enables it, after every writer runs this version: an older
--- binary writes only the snapshot, so purging it would remove the only record of the key.
--- One row (enabled) or none (disabled). The runtime role has no access.
+-- binary writes only the snapshot, so purge reconciles it into a backstop before deleting it.
+-- One row (enabled) or none (disabled). Each purge batch holds this row FOR SHARE, so disabling
+-- waits for a running batch and no batch starts after it. The runtime role has no access.
 CREATE TABLE idempotency_purge_gate (
   singleton  boolean PRIMARY KEY DEFAULT true CONSTRAINT idempotency_purge_gate_one_row CHECK (singleton),
   enabled_at timestamptz NOT NULL DEFAULT now()
