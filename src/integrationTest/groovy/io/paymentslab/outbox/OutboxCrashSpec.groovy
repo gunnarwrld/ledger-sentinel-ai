@@ -13,10 +13,11 @@ import io.paymentslab.support.ArmedFaults
 import io.paymentslab.support.LedgerFixtures
 import io.paymentslab.support.TestDatabase
 import io.paymentslab.support.TestDatabases
+import java.time.Duration
 import spock.lang.Specification
 
 /**
- * Crash points C1–C5 (DESIGN §10). In-process faults prove the branches. The kill script proves
+ * Crash points C1–C6 (DESIGN §10). In-process faults prove the branches. The kill script proves
  * the same points under SIGKILL, because an injected exception still runs {@code finally} and
  * returns the connection. Afterwards every committed payment has at least one delivery and exactly
  * one consumer effect. That is at-least-once delivery, not exactly-once.
@@ -118,8 +119,8 @@ class OutboxCrashSpec extends Specification {
 
     def "kill -9 at #point: #expectation"() {
         given:
-        def eventId = point in ["C3", "C4", "C5"] ? seedPostedTransfer() : UUID.randomUUID()
-        def aggregateId = point in ["C3", "C4", "C5"] ? paymentFor(eventId) : UUID.randomUUID()
+        def eventId = point in ["C3", "C4", "C5", "C6"] ? seedPostedTransfer() : UUID.randomUUID()
+        def aggregateId = point in ["C3", "C4", "C5", "C6"] ? paymentFor(eventId) : UUID.randomUUID()
 
         when:
         def output = kill(point, eventId, aggregateId)
@@ -131,7 +132,7 @@ class OutboxCrashSpec extends Specification {
             assert count("event_deliveries", eventId) == 0
         }
 
-        when: "the process is gone; publish whatever is still pending and consume it"
+        when: "the process is gone; recover unconsumed events, publish whatever is pending and consume it"
         if (committed) {
             recover(new InProcessOutboxQueue())
         }
@@ -152,6 +153,31 @@ class OutboxCrashSpec extends Specification {
         "C3"  | true      | "the pending event is published after restart"
         "C4"  | true      | "republish dedupes to one effect"
         "C5"  | true      | "the effect survived and a redelivery does not repeat it"
+        "C6"  | true      | "a message marked PUBLISHED but never polled is redelivered once"
+    }
+
+    def "kill -9 at C6, then a restarted OutboxWorker delivers the lost message once"() {
+        given:
+        def eventId = seedPostedTransfer()
+        def output = kill("C6", eventId, paymentFor(eventId))
+        assert output.contains("killed C6")
+        assert status(eventId) == "PUBLISHED"
+        assert count("event_deliveries", eventId) == 0
+
+        when: "the server's worker starts again (no grace period, so recovery runs at once)"
+        def worker = new OutboxWorker(db.dsl, Duration.ofMillis(100), Duration.ZERO, { true }).start()
+        for (int i = 0; i < 100 && count("consumer_effects", eventId) == 0; i++) {
+            Thread.sleep(100)
+        }
+        worker.close()
+
+        then:
+        status(eventId) == "PUBLISHED"
+        count("event_deliveries", eventId) >= 1
+        count("processed_events", eventId) == 1
+        count("consumer_effects", eventId) == 1
+        paymentsCovered()
+        invariants.check(db.dsl) == []
     }
 
     /** Posted payment plus its outbox event. Returns the event id; the payment id is the aggregate. */
@@ -185,6 +211,7 @@ class OutboxCrashSpec extends Specification {
     private void recover(InProcessOutboxQueue queue) {
         def relay = new OutboxRelay(db.dsl, queue, FaultInjector.NONE, OutboxBackoff.Jitter.NONE)
         def consumer = new OutboxConsumer(db.dsl, queue, FaultInjector.NONE)
+        relay.recoverUnconsumed(Duration.ZERO)
         relay.publishAvailable()
         while (consumer.consumeOne(200)) { }
     }

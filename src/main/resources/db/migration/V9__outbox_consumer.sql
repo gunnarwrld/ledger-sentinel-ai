@@ -23,3 +23,9 @@ CREATE TABLE consumer_effects (
   event_type   text NOT NULL,
   applied_at   timestamptz NOT NULL DEFAULT now()
 );
+
+-- serve runs the relay and the consumer as the runtime role (ADR 0011, ADR 0012). The relay updates
+-- only its delivery columns; the consumer only inserts. No DELETE or TRUNCATE.
+GRANT UPDATE (status, attempts, last_error, available_at, published_at) ON outbox_events TO ${appRole};
+GRANT SELECT, INSERT ON processed_events, event_deliveries, consumer_effects TO ${appRole};
+GRANT USAGE, SELECT ON SEQUENCE event_deliveries_id_seq TO ${appRole};

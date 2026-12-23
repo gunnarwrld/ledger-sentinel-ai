@@ -1,4 +1,4 @@
-# ADR 0011: The outbox relay hands messages to an in-process queue
+# ADR 0012: The outbox relay hands messages to an in-process queue
 
 - **Status:** Accepted for Phase 3 (issue #6). The student's own rationale is still pending.
 - **Date:** 2026-12-08
@@ -22,6 +22,14 @@ The relay publishes to an in-process queue (`InProcessOutboxQueue`, behind `Outb
   with `ON CONFLICT DO NOTHING` in the same transaction as `consumer_effects`.
 - A crash after the handoff and before the mark leaves the row `PENDING`. The queue dies with the
   process. Recovery publishes the row again. The consumer dedupes.
+- A crash after the mark and before the consumer commits (crash point C6) leaves a `PUBLISHED` row
+  whose only message died with the queue. `OutboxRelay.recoverUnconsumed` puts `PUBLISHED` rows
+  with no `processed_events` row back to `PENDING` once they are older than a grace period (30 s
+  in `serve`). A merely slow message is then delivered twice, and the consumer dedupes it.
+- `serve` runs the delivery path itself: `OutboxWorker` (one relay thread, one consumer thread)
+  starts with the app, recovers on start and every grace period, and waits for the runtime-user
+  check (ADR 0011). `OUTBOX_RELAY_ENABLED=false` turns it off. V9 grants the runtime role the
+  relay's column updates and the consumer tables.
 
 This is at-least-once delivery with an idempotent consumer. It is not end-to-end exactly-once.
 Event order across aggregates is not guaranteed.
@@ -34,8 +42,11 @@ Event order across aggregates is not guaranteed.
   a schema change.
 - Backlog, the age of the oldest `PENDING` row, and the `DEAD` count are logged on each pass
   (`OutboxRelay.snapshot`). Prometheus metrics stay in Phase 5.
-- The running HTTP server does not start the relay. Specs and `scripts/outbox-crash.sh` run it.
-  Leaving it out of `App.start` keeps the Phase 2 API specs from racing a background publisher.
+- `serve` delivers events by default. Specs that build `AppConfig` with the 10-argument
+  constructor leave the worker off, so the Phase 2 API specs do not race a background publisher;
+  `OutboxDeliveryApiSpec` turns it on and checks delivery through `App.start`.
+- The relay reads the consumer's `processed_events` to recover. That couples them, which is
+  acceptable while both live in one process; a broker would replace this check.
 
 ## What a broker boundary would add
 

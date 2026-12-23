@@ -154,11 +154,14 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 
 | Requirement | Spec | Level | Status |
 |---|---|---|---|
-| D10: in-process queue behind `OutboxTransport` (ADR 0011) | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
+| D10: in-process queue behind `OutboxTransport` (ADR 0012) | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
 | Backoff: `2^attempts` seconds, cap 5 minutes, ±20% jitter | `OutboxBackoffSpec` | unit | VERIFIED |
 | SKIP LOCKED batch, exponential backoff, DEAD after 8 attempts; backlog, age and dead count logged | `OutboxRelaySpec` | integration | VERIFIED |
 | Consumer: `processed_events` with `ON CONFLICT DO NOTHING` in the same transaction as `consumer_effects`; redelivery does not repeat the effect | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
 | I12: a POSTED payment whose entry moved a different amount is reported; a matching payment is not | `InvariantCheckerSpec` | integration | VERIFIED |
 | C1–C5 in-process, and the same points under `kill -9` (`scripts/outbox-crash.sh`); after recovery every committed payment has ≥ 1 delivery and exactly one effect | `OutboxCrashSpec` | integration | VERIFIED |
+| C6 under `kill -9`: an event marked PUBLISHED but never polled is redelivered once after restart, by the recovery and by a restarted `OutboxWorker` | `OutboxCrashSpec` | integration | IMPLEMENTED (runs in CI) |
+| `serve`'s worker (`App.start` with the outbox on, as `payments_app`) publishes and applies a posted transfer's event once | `OutboxDeliveryApiSpec` | integration | IMPLEMENTED (runs in CI) |
+| `OUTBOX_RELAY_ENABLED` is on unless it is the word `false` | `AppConfigSpec` | unit | VERIFIED |
 
 Phases 4–6 are listed in DESIGN §12 and get rows here when each phase starts.

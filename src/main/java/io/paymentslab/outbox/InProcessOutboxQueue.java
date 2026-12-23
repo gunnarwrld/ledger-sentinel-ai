@@ -8,7 +8,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
- * In-process handoff (ADR 0011). A message stays in flight from {@link #poll} until {@link #ack}.
+ * In-process handoff (ADR 0012). A message stays in flight from {@link #poll} until {@link #ack}.
  * {@link #requeueInFlight} puts those messages back, which is what an in-process crash before ack
  * does while the process is still alive. A killed process loses this queue; the outbox row is what
  * survives, and the relay publishes it again.

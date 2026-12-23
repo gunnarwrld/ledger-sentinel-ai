@@ -61,7 +61,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
    - The reversing operator is recorded on the payment (`reversed_by`, V6).
    - No jqwik: a seeded generator with step-level checks instead (DESIGN §11).
 4. **Fill in the "can explain?" column** of the authorship table below.
-5. **D10** is recorded in ADR 0011 (in-process queue). Your own rationale is still pending. A Redis Stream can replace `OutboxTransport` later.
+5. **D10** is recorded in ADR 0012 (in-process queue). Your own rationale is still pending. A Redis Stream can replace `OutboxTransport` later.
 
 ## Current known gaps
 
@@ -165,14 +165,34 @@ did not help. (2) `run` checked the gate once, so a batch could still delete aft
   account); with it the commit is refused and balance and accounts are unchanged. Two use new fault
   points: disable between batches → 1 deleted, 2 kept (3 deleted before the fix); disable during a
   batch is seen waiting on the lock (did not wait before the fix). All 11 features pass.
+### 2026-12-23 · Review fixes for #16: lost handoff and a real delivery path
+
+Rebased on #13. The migration is now V9 and the ADR is 0012 (0011 is #15's runtime role).
+
+- **High:** the relay marked a row PUBLISHED before the consumer had persisted anything, so a kill in
+  that gap lost the only copy (the in-process queue). `OutboxRelay.recoverUnconsumed` puts PUBLISHED
+  rows with no `processed_events` row back to PENDING after a grace period. New crash point C6 in
+  `CrashDemo` and `scripts/outbox-crash.sh` stops exactly there, with an asynchronous handoff.
+- **Medium:** a normal server had no delivery path. `serve` now runs `OutboxWorker` (relay and
+  consumer threads, recovery on start and every 30 s), gated on the runtime-user check.
+  `OUTBOX_RELAY_ENABLED=false` turns it off; specs using the 10-argument `AppConfig` leave it off.
+  V9 grants `payments_app` the relay's column updates and the consumer tables. An idle relay logs
+  at debug only. AI-proposed: the worker runs inside `serve` rather than as a separate command.
+- **Verified here:** `./gradlew test` → 213 run / 0 failed (new `AppConfigSpec` feature). `serve`
+  against a local PostgreSQL 18.7 as `payments_app`: a seeded PUBLISHED row with no consumer effect
+  was put back and delivered once at startup; a transfer posted through the API was published and
+  applied once (1 delivery, 1 effect each).
+- **IMPLEMENTED, runs in CI:** `OutboxCrashSpec` C6 (kill row and restarted-worker feature) and
+  `OutboxDeliveryApiSpec` (they need the Testcontainers database, so they were not run here).
+
 ### 2026-12-08 · Phase 3: outbox relay, consumer, crash demos (issue #6)
 
-D10 is an in-process queue (ADR 0011). The student's own rationale is still pending. A Redis Stream
+D10 is an in-process queue (ADR 0012). The student's own rationale is still pending. A Redis Stream
 can replace `OutboxTransport` later; the outbox tables would not change. Delivery is at-least-once.
 The consumer dedupes by `event_id`. This is not exactly-once.
 
 **What was built**
-- V7: `processed_events`, `event_deliveries`, `consumer_effects`.
+- V9 (V7 before the stack was renumbered): `processed_events`, `event_deliveries`, `consumer_effects`.
 - `OutboxRelay` locks up to 100 due rows with `FOR UPDATE SKIP LOCKED`, publishes, then marks
   `PUBLISHED`. A transport failure sets `available_at` to `min(2^attempts seconds, 5 minutes)` ±20%
   and marks the row `DEAD` after 8 attempts. Each pass logs backlog, oldest pending age, and the
@@ -800,7 +820,7 @@ own rationale.
 | D7 | Reversal of spent funds | 0010 | Claude | Decline; operator-only; reversals may post to FROZEN (not CLOSED) accounts | **Student, 2026-11-03: decline; FROZEN allowed** | *(pending: explain-back)* |
 | D8 | Posting sign convention | 0005 | Claude | Signed amounts, credit positive | **Student, 2026-10-29: signed amounts** | "Signed amounts directly express balance changes and make the balancing rule simple: all postings for an entry must sum to zero. A separate DEBIT/CREDIT column would require translating that direction into a sign when calculating balances." (2026-11-03) |
 | D9 | Auth timing | 0008 | Claude | Minimal API-key auth in Phase 2 | **Student, 2026-10-29: minimal auth in Phase 2** | *(pending: explain-back)* |
-| D10 | Phase 3 transport | 0011 | — | In-process queue. A broker would keep a handed-off message; this queue does not, and the outbox row is what `kill -9` recovers from | Recorded in ADR 0011 so Phase 3 could be built. Student's rationale still pending | |
+| D10 | Phase 3 transport | 0012 | — | In-process queue. A broker would keep a handed-off message; this queue does not, and the outbox row is what `kill -9` recovers from | Recorded in ADR 0012 so Phase 3 could be built. Student's rationale still pending | |
 | D11 | PostgreSQL major version | 0003 | Claude | Move to 18 | **Student, 2026-10-29: switch to PG 18** | *(to write)* |
 | — | jOOQ codegen approach | 0002 | Claude | Generate from a real PostgreSQL container | — | |
 | — | Money representation | 0004 | Claude | `long` minor units, checked arithmetic | **Student, 2026-11-03: proposes to accept, pending final confirmation** | "A long stores cents exactly and keeps arithmetic simple for this single-currency system. double can introduce rounding errors; BigDecimal is exact but adds scale and rounding-policy complexity we don't currently need. Checked arithmetic prevents silent overflow." (2026-11-03) |
@@ -832,7 +852,7 @@ Everything below was written by Claude. The last column is for the student's own
 | Item | Student can explain? |
 |---|---|
 | `docs/DESIGN.md`, threat model, test matrix | — |
-| ADRs 0001–0008, ADR 0011 | — |
+| ADRs 0001–0008, ADR 0011, ADR 0012 | — |
 | Build (`build.gradle.kts`, version catalog, codegen task, declared test inputs) | — |
 | `money` package and its specs | — |
 | V1 migration, `MigrationSpec`, `DatabaseVersionSpec`, `ComposeConsistencySpec` | — |
@@ -862,5 +882,5 @@ Everything below was written by Claude. The last column is for the student's own
 | Slice 2e specs: `EntryKindSpec`, `ReversalApiSpec`, reversal features in `LedgerServiceSpec`, `InvariantCheckerSpec`, `TransferAtomicitySpec` | — |
 | Slice 2f: `LedgerModel`, `ModelRun`, `LedgerModelSpec`; the per-operation key and boundary features | — |
 | Runtime role: V7 grants, `DbRoles`, `RuntimeDbUser`, `RuntimeRoleSpec`, ADR 0011 | — |
-| Phase 3: V7 consumer tables; `OutboxRelay`, `OutboxConsumer`, `InProcessOutboxQueue`, `CrashDemo`; I12 amount check; `scripts/outbox-crash.sh` | — |
+| Phase 3: V9 consumer tables; `OutboxRelay`, `OutboxConsumer`, `InProcessOutboxQueue`, `CrashDemo`; I12 amount check; `scripts/outbox-crash.sh` | — |
 | Phase 3 specs: `OutboxBackoffSpec`, `OutboxRelaySpec`, `OutboxCrashSpec` | — |

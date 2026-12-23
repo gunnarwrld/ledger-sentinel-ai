@@ -1,6 +1,7 @@
 package io.paymentslab.outbox;
 
 import io.paymentslab.platform.FaultInjector;
+import java.time.Duration;
 import java.util.Random;
 import java.util.UUID;
 import org.jooq.DSLContext;
@@ -15,8 +16,10 @@ import org.slf4j.LoggerFactory;
  * exponential backoff, and becomes DEAD after {@link #MAX_ATTEMPTS}.
  *
  * <p>Delivery is at-least-once. A crash after the transport accepts a message and before the row
- * is marked leaves it PENDING, so a later pass publishes it again. Consumers dedupe on
- * {@code event_id}. This is not end-to-end exactly-once.
+ * is marked leaves it PENDING, so a later pass publishes it again. The in-process transport is not
+ * durable either: a crash after the row is marked PUBLISHED and before the consumer commits loses
+ * the only copy of the message, so {@link #recoverUnconsumed} puts such rows back to PENDING.
+ * Consumers dedupe on {@code event_id}. This is not end-to-end exactly-once.
  */
 public final class OutboxRelay {
 
@@ -53,9 +56,34 @@ public final class OutboxRelay {
     public int publishAvailable() {
         int handled = db.transactionResult(configuration -> handleBatch(DSL.using(configuration)));
         OutboxSnapshot snapshot = snapshot();
-        log.info("outbox backlog={} oldestAgeMs={} dead={}",
-                snapshot.backlog(), snapshot.oldestAgeMillis(), snapshot.dead());
+        // OutboxWorker calls this every poll interval; an idle outbox logs at debug only.
+        if (handled > 0 || snapshot.backlog() > 0 || snapshot.dead() > 0) {
+            log.info("outbox backlog={} oldestAgeMs={} dead={}",
+                    snapshot.backlog(), snapshot.oldestAgeMillis(), snapshot.dead());
+        } else {
+            log.debug("outbox idle");
+        }
         return handled;
+    }
+
+    /**
+     * Puts back to PENDING every PUBLISHED row published more than {@code olderThan} ago whose event
+     * the consumer has not committed ({@code processed_events}). The in-process queue dies with the
+     * process, so those messages may be gone. A message that is merely slow is delivered twice, and
+     * the consumer dedupes it. Returns how many rows were reset.
+     */
+    public int recoverUnconsumed(Duration olderThan) {
+        int reset = db.execute("""
+                UPDATE outbox_events o
+                SET status = 'PENDING', available_at = clock_timestamp()
+                WHERE o.status = 'PUBLISHED'
+                  AND o.published_at < clock_timestamp() - (? * interval '1 millisecond')
+                  AND NOT EXISTS (SELECT 1 FROM processed_events p WHERE p.event_id = o.event_id)""",
+                olderThan.toMillis());
+        if (reset > 0) {
+            log.warn("outbox: {} published event(s) had no consumer effect; queued for redelivery", reset);
+        }
+        return reset;
     }
 
     public OutboxSnapshot snapshot() {

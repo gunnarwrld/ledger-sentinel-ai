@@ -14,14 +14,16 @@ import org.jooq.impl.DSL;
  * Stops at one crash point and waits to be killed. The caller sends {@code kill -9}: an in-process
  * exception would still run {@code finally} blocks and return the connection (DESIGN R6).
  *
- * <p>Env: {@code CRASH_POINT} (C1–C5), {@code CRASH_EVENT_ID}, {@code CRASH_AGGREGATE_ID},
+ * <p>Env: {@code CRASH_POINT} (C1–C6), {@code CRASH_EVENT_ID}, {@code CRASH_AGGREGATE_ID},
  * {@code CRASH_READY_FILE}, and the usual {@code DB_URL} / {@code DB_USER} / {@code DB_PASSWORD}.
  * The ready file is written when the point is reached, and it contains the process id.
  *
  * <p>C1 inserts an outbox row and stops before commit. C2 commits that row and stops before any
  * response is written. C3 stops before publish. C4 publishes and lets the consumer apply the event,
- * then stops before the row is marked. C5 stops after the effect commits and before ack. Recovery
- * is the caller's job: publish whatever is still PENDING and consume it. The end state is
+ * then stops before the row is marked. C5 stops after the effect commits and before ack. C6 hands
+ * the message to the queue, commits PUBLISHED, and stops before the consumer polls: the queue was
+ * the only copy. Recovery is the caller's job: {@link OutboxRelay#recoverUnconsumed}, publish
+ * whatever is PENDING, and consume it ({@link OutboxWorker} does all three). The end state is
  * at-least-once delivery and one effect, not exactly-once.
  */
 public final class CrashDemo {
@@ -57,6 +59,12 @@ public final class CrashDemo {
                 park(ready);
             }
             case "C3", "C4", "C5" -> relayUntilCrash(database, point, ready);
+            case "C6" -> {
+                // Asynchronous handoff, as in OutboxWorker: nothing consumes before the relay commits.
+                new OutboxRelay(db, new InProcessOutboxQueue(), FaultInjector.NONE, OutboxBackoff.Jitter.NONE)
+                        .publishAvailable();
+                park(ready);
+            }
             default -> throw new IllegalArgumentException("unknown crash point " + point);
         }
     }

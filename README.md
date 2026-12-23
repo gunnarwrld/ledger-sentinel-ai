@@ -10,8 +10,9 @@ docs use the working name `payments-lab`.
 and fundings, transfers with concurrency proofs, operator reversals, model-based runs (50 seeds ×
 200 random operations checked against a model), and the outbox relay. Transfers write an event in
 the same transaction as the payment. A relay publishes those rows at least once; the consumer
-applies each event once. That is at-least-once delivery, not exactly-once. Crash points C1–C5 are
-covered by `scripts/outbox-crash.sh`.
+applies each event once. That is at-least-once delivery, not exactly-once. Crash points C1–C6 are
+covered by `scripts/outbox-crash.sh`. `serve` runs the relay and consumer (`OUTBOX_RELAY_ENABLED=false`
+turns them off).
 
 **Planned, not built yet:** deterministic fraud screening (Phase 4), operations and security
 hardening (Phase 5), benchmarks and local Kubernetes (Phase 6).
