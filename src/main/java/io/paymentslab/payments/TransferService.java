@@ -127,7 +127,7 @@ public final class TransferService {
         if (!current.canBecome(target)) {
             throw new InvalidStateTransitionException(current, target);
         }
-        // REVIEW_REQUIRED implies a stored REVIEW decision (payments_review_was_screened_review).
+        // A stored REVIEW decision, or none for a held payment older than screening (UNSCREENED, V10).
         Decision screened = decisionOf(payment);
         if (!approve) {
             return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.RISK_DECLINED, null, screened,
@@ -204,7 +204,7 @@ public final class TransferService {
     private Transfer store(
             DSLContext tx, TransferCommand command, PaymentStatus status, DeclineReason declineReason, UUID entryId,
             Decision decision, String eventType) {
-        // payments_one_per_key is the permanent backstop (V8): a key whose snapshot was purged
+        // payments_one_per_key is the permanent backstop (V5): a key whose snapshot was purged
         // becomes 409 IDEMPOTENCY_KEY_EXPIRED here, and the savepoint keeps the transaction usable.
         tx.execute("SAVEPOINT payment_backstop");
         PaymentsRecord payment;

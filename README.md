@@ -140,6 +140,26 @@ are for local use only.
 | `DB_POOL_SIZE` | `10` | 1–100 |
 | `REDIS_URL` | `redis://localhost:56379` | |
 
+## Upgrading a database that has data
+
+Migrations change what a writer must send, so an older server must not keep writing across them.
+
+**V10 (fraud decision).** V10 makes `fraud_ruleset`, `fraud_outcome` and `fraud_reasons` mandatory on
+`payments`. A server built before V10 does not send them, so its transfers fail with `23502` once V10
+is applied. Cut over in this order:
+
+1. Drain the old writers: stop every server (or take it out of the load balancer and wait for its
+   requests to finish). Nothing writes payments now.
+2. Back up the database, then run `migrate`. Old payments become `UNSCREENED` (ruleset `none`, no
+   reasons). A held `REVIEW_REQUIRED` payment stays held, with no screening evidence made up: an
+   operator still approves (approval re-checks funds) or declines it with `POST /v1/admin/reviews/{id}`.
+3. Start the servers built with V10 and send traffic again.
+
+V10 is forward-only. If the new build has to go, fix forward. Going back to an old build needs the
+database from step 2's backup, which loses every payment made since; do this only before traffic resumed.
+An old build left running against the V10 schema fails closed: the database refuses its payment
+inserts, so it moves no money, but it cannot create transfers.
+
 ## License
 
 [MIT](LICENSE). Dependencies keep their own licenses.

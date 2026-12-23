@@ -176,6 +176,7 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | Logs contain `ruleset`, `outcome` and reason codes, and not the reference, the idempotency key or the word balance | `FraudApiSpec` | integration | VERIFIED |
 | Upgrade: V10 on a V9 database with payments marks them `UNSCREENED` (ruleset `none`, no reasons); an old POSTED payment reverses through the API as `payments_app` with an `UNSCREENED` event; a new transfer stores a real decision; an `UNSCREENED` insert is refused (23514) | `FraudUpgradeSpec` | integration | IMPLEMENTED (runs in CI) |
 | Both review decisions run as `payments_app` (V10 grants `decline_reason` and `journal_entry_id`) | `FraudApiSpec` | integration | IMPLEMENTED (runs in CI) |
+| Upgrade: a V9 `REVIEW_REQUIRED` payment stays held and `UNSCREENED` (no invented evidence); as `payments_app` an operator approves one (posts) and declines another (`RISK_DECLINED`); events say `UNSCREENED`; invariants clean | `FraudUpgradeSpec` | integration | VERIFIED (local PostgreSQL 16.16) |
 | D5: stopping Redis routes the next transfer to REVIEW (`VELOCITY_UNAVAILABLE`), moves no money, and `/health/ready` stays 200 with `redis: DOWN` | `FraudOutageSpec` | integration | VERIFIED |
 
 Phases 5 and 6 are listed in DESIGN §12 and get rows here when each phase starts.

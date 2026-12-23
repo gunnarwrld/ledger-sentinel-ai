@@ -6,6 +6,11 @@
 -- before screening existed are marked UNSCREENED (ruleset 'none', no reasons), and only then do the
 -- columns become NOT NULL. UNSCREENED is for those historical rows only: an INSERT that claims it is
 -- refused, so every new payment carries a real decision.
+--
+-- V5 allows a REVIEW_REQUIRED payment (held: no journal entry, no decline reason). The transfer API
+-- never wrote one before screening, but imported or hand-written rows can exist. Such a row stays
+-- REVIEW_REQUIRED and becomes UNSCREENED like every other old row: no screening evidence is invented,
+-- no money moves, and an operator still approves or declines it through the review endpoint.
 ALTER TABLE payments
   ADD COLUMN fraud_ruleset text,
   ADD COLUMN fraud_outcome text,
@@ -31,7 +36,7 @@ ALTER TABLE payments
   ADD CONSTRAINT payments_fraud_reasons_match_outcome
     CHECK ((fraud_outcome IN ('APPROVE', 'UNSCREENED')) = (cardinality(fraud_reasons) = 0)),
   ADD CONSTRAINT payments_review_was_screened_review
-    CHECK (status <> 'REVIEW_REQUIRED' OR fraud_outcome = 'REVIEW'),
+    CHECK (status <> 'REVIEW_REQUIRED' OR fraud_outcome IN ('REVIEW', 'UNSCREENED')),
   ADD CONSTRAINT payments_fraud_decline_is_risk
     CHECK (fraud_outcome <> 'DECLINE' OR (status = 'DECLINED' AND decline_reason = 'RISK_DECLINED'));
 

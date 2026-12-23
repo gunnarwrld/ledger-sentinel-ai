@@ -183,6 +183,29 @@ relay committed `PUBLISHED`.
   3 handled); a trigger fails the first five `event_deliveries` inserts while the live worker runs →
   effect once, 0 leases, 0 queued (round 1: 5 leases). New unit `InProcessOutboxQueueSpec` (2).
   `OutboxCrashSpec` (C1–C6 and the kill -9 restart) and `OutboxDeliveryApiSpec` pass.
+
+### 2026-12-23 · Review fixes for #14, round 2: held payments, cutover, contract
+
+Review findings: (High) V10 still failed on a schema-valid V9 database holding a `REVIEW_REQUIRED`
+payment (V5 allows one; V10 marked it `UNSCREENED` and then required `REVIEW` for that status);
+(Medium) the cutover was undocumented: a pre-V10 server's transfers fail with `23502` once V10 runs;
+(Low) the review POST missed 411/413 in `openapi.yaml`, and a comment credited `payments_one_per_key`
+to V8 (V5 created it).
+
+- A held payment from before screening stays `REVIEW_REQUIRED` and becomes `UNSCREENED` like every
+  other old row. `payments_review_was_screened_review` now reads "held means screened REVIEW, or older
+  than screening". No screening evidence is made up, no money moves at upgrade, and an operator
+  settles it with the existing review endpoint (approval re-checks funds; events say `UNSCREENED`).
+  New rows still cannot claim `UNSCREENED` (insert trigger). AI-proposed; listed for the owner.
+- README "Upgrading a database that has data": drain old writers, back up, `migrate`, start the V10
+  build; V10 is forward-only, and going back means the pre-V10 backup.
+- `openapi.yaml` lists 411 and 413 on `POST /v1/admin/reviews/{transferId}`; comment fixed.
+- **Verified here** (local PostgreSQL 16.16): new `FraudUpgradeSpec` feature: a V9 database with two
+  held payments migrates; both stay held and `UNSCREENED`; as `payments_app` one approval posts
+  (balances 700/300) and one decline is `RISK_DECLINED`; events say `UNSCREENED`; `InvariantChecker`
+  clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
+  `OpenApiContractSpec` (3) pass.
+
 ### 2026-12-23 · Review fixes for #14: populated upgrade and review grants
 
 Rebased on #16. The migration is now V10 and the ADR is 0013 (0011 is #15's runtime role, 0012 is
