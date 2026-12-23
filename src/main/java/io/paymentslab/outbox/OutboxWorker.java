@@ -21,6 +21,7 @@ public final class OutboxWorker implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxWorker.class);
 
+    private final InProcessOutboxQueue queue;
     private final OutboxRelay relay;
     private final OutboxConsumer consumer;
     private final Duration pollInterval;
@@ -36,7 +37,12 @@ public final class OutboxWorker implements AutoCloseable {
     }
 
     public OutboxWorker(DSLContext db, Duration pollInterval, Duration redeliverAfter, BooleanSupplier mayUseDatabase) {
-        InProcessOutboxQueue queue = new InProcessOutboxQueue();
+        this(db, pollInterval, redeliverAfter, mayUseDatabase, InProcessOutboxQueue.DEFAULT_CAPACITY);
+    }
+
+    public OutboxWorker(DSLContext db, Duration pollInterval, Duration redeliverAfter, BooleanSupplier mayUseDatabase,
+            int queueCapacity) {
+        this.queue = new InProcessOutboxQueue(queueCapacity);
         this.relay = new OutboxRelay(db, queue, FaultInjector.NONE);
         this.consumer = new OutboxConsumer(db, queue, FaultInjector.NONE);
         this.pollInterval = pollInterval;
@@ -83,10 +89,20 @@ public final class OutboxWorker implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 return;
             } catch (RuntimeException e) {
-                // The message stays in flight in this queue; the relay's recovery redelivers it.
+                // The consumer released the lease; the relay's recovery redelivers the event.
                 log.warn("outbox consumer failed: {}", e.getMessage());
             }
         }
+    }
+
+    /** Leases held by the consumer right now (a message taken and neither acked nor released). */
+    public int leasesHeld() {
+        return queue.inFlight();
+    }
+
+    /** Messages waiting in the in-process queue. */
+    public int queued() {
+        return queue.queued();
     }
 
     private void sleep(Duration duration) {

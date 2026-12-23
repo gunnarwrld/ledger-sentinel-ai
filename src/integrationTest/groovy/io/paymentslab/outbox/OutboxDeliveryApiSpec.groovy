@@ -40,18 +40,23 @@ class OutboxDeliveryApiSpec extends Specification {
         def sent = api.post("/v1/transfers", alice.bearer, UUID.randomUUID().toString(),
                 """{"sourceAccountId":"$source","destinationAccountId":"$destination","amountMinor":400,"currency":"EUR"}""")
         def paymentId = json(sent).id
-        for (int i = 0; i < 100 && effects(paymentId) == 0; i++) {
+        // The relay enqueues before it commits PUBLISHED, so the effect can be visible first: wait for both.
+        for (int i = 0; i < 100 && !(effects(paymentId) == 1 && statuses(paymentId) == "PUBLISHED"); i++) {
             Thread.sleep(100)
         }
 
         then:
         sent.statusCode() == 201
         effects(paymentId) == 1
-        db.dsl.fetchValue("SELECT string_agg(DISTINCT status, ',') FROM outbox_events WHERE aggregate_id = ?::uuid", paymentId) == "PUBLISHED"
+        statuses(paymentId) == "PUBLISHED"
         new InvariantChecker().check(db.dsl) == []
 
         cleanup:
         app?.close()
+    }
+
+    private String statuses(Object paymentId) {
+        db.dsl.fetchValue("SELECT string_agg(DISTINCT status, ',') FROM outbox_events WHERE aggregate_id = ?::uuid", paymentId)
     }
 
     private long effects(Object paymentId) {

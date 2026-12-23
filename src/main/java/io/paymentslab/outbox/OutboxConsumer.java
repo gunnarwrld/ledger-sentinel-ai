@@ -12,7 +12,8 @@ import org.jooq.impl.DSL;
  * that insert wins. A second delivery of the same {@code event_id} changes nothing.
  *
  * <p>Crash point C5 is after that transaction commits and before the transport is acked. The
- * message comes back; the effect does not.
+ * message comes back; the effect does not. A failure before that commit (PostgreSQL down, a
+ * timeout) releases the lease instead; the relay's recovery redelivers the event.
  */
 public final class OutboxConsumer {
 
@@ -34,8 +35,15 @@ public final class OutboxConsumer {
         if (delivery == null) {
             return false;
         }
-        recordDelivery(delivery.message());
-        applyOnce(delivery.message());
+        try {
+            recordDelivery(delivery.message());
+            applyOnce(delivery.message());
+        } catch (RuntimeException e) {
+            // Nothing committed for this event: drop the lease, and let the relay's recovery redeliver
+            // the PUBLISHED row from PostgreSQL. Keeping it would leak one lease per failure.
+            queue.release(delivery);
+            throw e;
+        }
         faults.at(BEFORE_ACK);
         queue.ack(delivery);
         return true;

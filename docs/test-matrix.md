@@ -161,7 +161,8 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | I12: a POSTED payment whose entry moved a different amount is reported; a matching payment is not | `InvariantCheckerSpec` | integration | VERIFIED |
 | C1–C5 in-process, and the same points under `kill -9` (`scripts/outbox-crash.sh`); after recovery every committed payment has ≥ 1 delivery and exactly one effect | `OutboxCrashSpec` | integration | VERIFIED |
 | C6 under `kill -9`: an event marked PUBLISHED but never polled is redelivered once after restart, by the recovery and by a restarted `OutboxWorker` | `OutboxCrashSpec` | integration | IMPLEMENTED (runs in CI) |
-| `serve`'s worker (`App.start` with the outbox on, as `payments_app`) publishes and applies a posted transfer's event once | `OutboxDeliveryApiSpec` | integration | IMPLEMENTED (runs in CI) |
+| `serve`'s worker (`App.start` with the outbox on, as `payments_app`) publishes and applies a posted transfer's event once | `OutboxDeliveryApiSpec` | integration | VERIFIED (local PostgreSQL 16; waits for the effect and PUBLISHED together) |
+| A full in-process queue leaves the rest of the batch `PENDING` with no attempt counted; after five failed consumptions the live worker holds no lease and nothing queued, and recovery applies the event once | `OutboxRelaySpec`, `InProcessOutboxQueueSpec` | integration, unit | VERIFIED (local PostgreSQL 16) |
 | `OUTBOX_RELAY_ENABLED` is on unless it is the word `false` | `AppConfigSpec` | unit | VERIFIED |
 
 Phases 4–6 are listed in DESIGN §12 and get rows here when each phase starts.

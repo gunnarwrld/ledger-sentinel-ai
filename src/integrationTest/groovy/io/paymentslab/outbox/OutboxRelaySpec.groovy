@@ -4,6 +4,7 @@ import io.paymentslab.platform.FaultInjector
 import io.paymentslab.support.LogCapture
 import io.paymentslab.support.TestDatabase
 import io.paymentslab.support.TestDatabases
+import java.time.Duration
 import spock.lang.Specification
 
 /**
@@ -112,6 +113,67 @@ class OutboxRelaySpec extends Specification {
 
         cleanup:
         logs.close()
+    }
+
+    def "a full in-process queue leaves the remaining rows PENDING, without counting an attempt"() {
+        given:
+        def small = new InProcessOutboxQueue(2)
+        def bounded = new OutboxRelay(db.dsl, small, FaultInjector.NONE, OutboxBackoff.Jitter.NONE)
+        def events = (1..3).collect { insertPending() }
+
+        when:
+        def handled = bounded.publishAvailable()
+
+        then: "two fit; the third waits in the outbox, untouched"
+        handled == 2
+        small.queued() == 2
+        events.take(2).collect { status(it) } == ["PUBLISHED", "PUBLISHED"]
+        status(events[2]) == "PENDING"
+        db.dsl.fetchValue("SELECT attempts FROM outbox_events WHERE event_id = ?::uuid", events[2]) == 0
+        db.dsl.fetchValue("SELECT last_error FROM outbox_events WHERE event_id = ?::uuid", events[2]) == null
+
+        when: "the consumer takes one, and the next pass has room"
+        small.ack(small.poll(1_000))
+        bounded.publishAvailable()
+
+        then:
+        status(events[2]) == "PUBLISHED"
+        small.queued() == 2
+    }
+
+    def "after repeated consumer failures the live worker holds no lease, and recovery applies the event once"() {
+        given: "the first five delivery records fail, as a statement timeout would"
+        db.dsl.execute("CREATE SEQUENCE delivery_failures")
+        db.dsl.execute('''
+                CREATE FUNCTION fail_first_deliveries() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                  IF nextval('delivery_failures') <= 5 THEN
+                    RAISE EXCEPTION 'simulated statement timeout' USING ERRCODE = 'query_canceled';
+                  END IF;
+                  RETURN NEW;
+                END $$''')
+        db.dsl.execute("""CREATE TRIGGER fail_first_deliveries BEFORE INSERT ON event_deliveries
+                FOR EACH ROW EXECUTE FUNCTION fail_first_deliveries()""")
+        def eventId = insertPending()
+
+        when: "the server's worker runs (recovery on every pass, so each failure is redelivered from SQL)"
+        def worker = new OutboxWorker(db.dsl, Duration.ofMillis(50), Duration.ZERO, { true }).start()
+        for (int i = 0; i < 200 && count("consumer_effects", eventId) == 0; i++) {
+            Thread.sleep(50)
+        }
+        for (int i = 0; i < 100 && (worker.leasesHeld() > 0 || worker.queued() > 0); i++) {
+            Thread.sleep(50)
+        }
+        def leases = worker.leasesHeld()
+        def queued = worker.queued()
+        worker.close()
+
+        then: "five failures happened, the effect exists once, and nothing is left in memory"
+        (db.dsl.fetchValue("SELECT last_value FROM delivery_failures") as long) >= 6
+        count("processed_events", eventId) == 1
+        count("consumer_effects", eventId) == 1
+        leases == 0
+        queued == 0
     }
 
     private UUID insertPending() {

@@ -26,6 +26,11 @@ The relay publishes to an in-process queue (`InProcessOutboxQueue`, behind `Outb
   whose only message died with the queue. `OutboxRelay.recoverUnconsumed` puts `PUBLISHED` rows
   with no `processed_events` row back to `PENDING` once they are older than a grace period (30 s
   in `serve`). A merely slow message is then delivered twice, and the consumer dedupes it.
+- Memory stays bounded. The queue holds at most 1,000 messages; when it is full the relay stops the
+  batch and leaves the remaining rows `PENDING` without counting an attempt (back-pressure, not a
+  failure), so a slow consumer backs work up in the table. A consumption that fails before its
+  commit releases its lease instead of keeping it; the row is still `PUBLISHED` without a
+  `processed_events` row, so recovery redelivers it from PostgreSQL.
 - `serve` runs the delivery path itself: `OutboxWorker` (one relay thread, one consumer thread)
   starts with the app, recovers on start and every grace period, and waits for the runtime-user
   check (ADR 0011). `OUTBOX_RELAY_ENABLED=false` turns it off. V9 grants the runtime role the

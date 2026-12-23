@@ -116,6 +116,11 @@ public final class OutboxRelay {
                     transport.publish(message);
                 } catch (FaultAbort fault) {
                     throw fault;
+                } catch (InProcessOutboxQueue.QueueFullException full) {
+                    // Back-pressure, not a failed attempt: leave this row and the rest PENDING, untouched.
+                    tx.execute("ROLLBACK TO SAVEPOINT relay_event");
+                    log.debug("outbox transport full; {} row(s) wait for the next pass", rows.size() - handled);
+                    break;
                 } catch (RuntimeException failure) {
                     scheduleRetry(tx, row, failure);
                     tx.execute("RELEASE SAVEPOINT relay_event");

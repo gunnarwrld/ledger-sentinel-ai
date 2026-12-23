@@ -165,6 +165,25 @@ did not help. (2) `run` checked the gate once, so a batch could still delete aft
   account); with it the commit is refused and balance and accounts are unchanged. Two use new fault
   points: disable between batches → 1 deleted, 2 kept (3 deleted before the fix); disable during a
   batch is seen waiting on the lock (did not wait before the fix). All 11 features pass.
+### 2026-12-23 · Review fixes for #16, round 2: no leaked leases, bounded queue
+
+Review findings: (Medium) each failed consumption left its lease in `InProcessOutboxQueue` for good,
+and the ready queue was unbounded; (Low) `OutboxDeliveryApiSpec` could see the effect before the
+relay committed `PUBLISHED`.
+
+- `OutboxConsumer` releases the lease when recording or applying fails before its commit; recovery
+  redelivers the `PUBLISHED` row from SQL. C5 (the explicit crash point after commit) still keeps
+  its lease, so the in-process duplicate demo is unchanged.
+- The queue holds at most 1,000 messages (`InProcessOutboxQueue(capacity)`). Full means
+  `QueueFullException`; the relay rolls back that row's savepoint and ends the batch, so the rest
+  stay `PENDING` with no attempt counted (no path to `DEAD` from a slow consumer).
+- `OutboxDeliveryApiSpec` waits for the effect and `PUBLISHED` together.
+- **Verified here** (local PostgreSQL 16.16): new `OutboxRelaySpec` features: queue of 2, three
+  pending rows → 2 published, the third `PENDING` with 0 attempts, published on the next pass (round 1:
+  3 handled); a trigger fails the first five `event_deliveries` inserts while the live worker runs →
+  effect once, 0 leases, 0 queued (round 1: 5 leases). New unit `InProcessOutboxQueueSpec` (2).
+  `OutboxCrashSpec` (C1–C6 and the kill -9 restart) and `OutboxDeliveryApiSpec` pass.
+
 ### 2026-12-23 · Review fixes for #16: lost handoff and a real delivery path
 
 Rebased on #13. The migration is now V9 and the ADR is 0012 (0011 is #15's runtime role).
