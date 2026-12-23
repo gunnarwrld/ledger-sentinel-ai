@@ -106,6 +106,24 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-23 · Review fix for #15, round 2: no journal, no verdict
+
+Review finding (High): a missing `journal_entries` counted as "does not own". A non-superuser migration
+login started as `serve` before V2 passed the check, the gate cached it, and after that login migrated
+it was served as the table owner without `ALLOW_PRIVILEGED_DB_USER`.
+
+- `RuntimeDbUser` now keeps the check pending while `public.journal_entries` does not exist (a superuser
+  is still refused at once; the override still lets any user start). README and ADR 0011 also say how
+  to create `payments_app` in place on a database with data, instead of deleting the volume.
+- **Verified here** (integration specs against a local PostgreSQL 16.16 standing in for the CI
+  container; CI uses 18): new `RuntimeRoleSpec` feature: serve as a non-superuser schema owner on an
+  empty database, readiness 503 and the log says the journal does not exist; migrate as that login;
+  the next probe refuses it, `/v1` 503, nothing stored. Without the fix it fails (readiness 200 before
+  migration). With the fix all 13 `RuntimeRoleSpec` features pass.
+- `HealthApiSpec` started `serve` on a container nobody had migrated and expected readiness 200. An
+  unmigrated database is now (correctly) unready, so its setup runs `migrate` first, like a real
+  deployment. Its assertions are unchanged.
+
 ### 2026-12-23 · Review fix for #15: privilege check gates database traffic
 
 Review finding (High): when PostgreSQL was down at startup, `serve` skipped the only privilege check, so

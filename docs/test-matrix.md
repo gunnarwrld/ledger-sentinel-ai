@@ -137,5 +137,6 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | `serve` refuses the table owner and accepts `payments_app`; `ALLOW_PRIVILEGED_DB_USER=true` lets the owner start | `RuntimeRoleSpec` | integration | VERIFIED |
 | The privilege check gates database traffic: pending while PostgreSQL is down, opens once it passes, stays closed once it refuses | `RuntimeDbUserGateSpec` | unit | VERIFIED |
 | Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
+| A non-superuser login that serves before migrating stays pending while `journal_entries` is missing, and is refused once its own migration makes it the owner | `RuntimeRoleSpec` | integration | VERIFIED (local PostgreSQL 16) |
 
 Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.

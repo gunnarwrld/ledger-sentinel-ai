@@ -27,6 +27,8 @@ do not own the tables.
   `ALLOW_PRIVILEGED_DB_USER=true`. If PostgreSQL cannot be queried, the process still starts (liveness
   answers) but no database traffic is allowed: `RuntimeDbUserGate` keeps `/v1` at 503
   `DEPENDENCY_UNAVAILABLE` and readiness at 503, and reruns the check on the next probe or request.
+  The same holds while `journal_entries` does not exist (the schema is not migrated yet): there is no
+  owner to compare with, and the login that migrates later may be the runtime login itself.
   Once it passes, traffic flows; if it refuses the user after recovery, traffic stays blocked until
   restart and the refusal is logged with the user's name.
 
@@ -35,7 +37,8 @@ do not own the tables.
 - A stolen API database password cannot disable a guard trigger, edit a posting, or change a balance
   except through the column updates the ledger itself performs.
 - Local `migrate` and `create-caller` need the owner credentials (`payments` on Compose). An existing
-  data volume does not re-run the init script; `docker compose down -v` once creates the role.
+  data volume does not re-run the init script. On a database with data, create `payments_app` in place
+  (`CREATE ROLE payments_app LOGIN PASSWORD …`) before running V7; never delete the volume to get it.
 - Later migrations that add tables must grant to `payments_app` themselves. V7 does not set default
   privileges.
 - `${appRole}` is a Flyway placeholder. Migrations must not contain any other `${`.

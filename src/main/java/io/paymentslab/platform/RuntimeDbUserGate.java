@@ -7,8 +7,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Keeps database traffic blocked until the runtime user has passed {@link RuntimeDbUser}'s check
- * (ADR 0011). If PostgreSQL is down at startup the check cannot run, so the gate stays closed and
- * retries on the next readiness probe or request. Once the check passes the gate stays open; once
+ * (ADR 0011). If PostgreSQL is down at startup, or the schema has no {@code journal_entries} yet,
+ * the check cannot run, so the gate stays closed and retries on the next readiness probe or request. Once the check passes the gate stays open; once
  * it refuses the user the gate stays closed for the life of the process. Liveness does not use it.
  */
 public final class RuntimeDbUserGate {

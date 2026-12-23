@@ -18,8 +18,10 @@ public final class RuntimeDbUser {
 
     /**
      * Throws when {@code current_user} is a superuser or owns {@code journal_entries}, unless
-     * {@code allowPrivileged} is set. Returns {@code false} when the database cannot be queried:
-     * nothing was verified, so {@link RuntimeDbUserGate} keeps database traffic blocked and retries.
+     * {@code allowPrivileged} is set. Returns {@code false} when the database cannot be queried, or
+     * when {@code journal_entries} does not exist yet (the schema is not migrated): nothing was
+     * verified, so {@link RuntimeDbUserGate} keeps database traffic blocked and retries. Without a
+     * journal there is no owner to compare with, and the user that migrates later may be this one.
      */
     public static boolean requireUnprivileged(DSLContext db, boolean allowPrivileged) {
         Record row;
@@ -27,6 +29,7 @@ public final class RuntimeDbUser {
             row = db.fetchOne("""
                     SELECT current_user AS db_user,
                            r.rolsuper AS superuser,
+                           to_regclass('public.journal_entries') IS NOT NULL AS journal_exists,
                            EXISTS (
                                SELECT 1
                                FROM pg_class c
@@ -47,7 +50,12 @@ public final class RuntimeDbUser {
         }
         String user = row.get(0, String.class);
         boolean superuser = Boolean.TRUE.equals(row.get(1, Boolean.class));
-        boolean ownsJournal = Boolean.TRUE.equals(row.get(2, Boolean.class));
+        boolean journalExists = Boolean.TRUE.equals(row.get(2, Boolean.class));
+        boolean ownsJournal = Boolean.TRUE.equals(row.get(3, Boolean.class));
+        if (!superuser && !journalExists && !allowPrivileged) {
+            log.warn("database privilege check pending: public.journal_entries does not exist yet (run migrate)");
+            return false;
+        }
         if (!superuser && !ownsJournal) {
             return true;
         }

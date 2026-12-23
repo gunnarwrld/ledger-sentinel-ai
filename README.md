@@ -61,8 +61,15 @@ docker compose up -d --wait
 
 The Compose user `payments` is a superuser and owns the tables. It is only for migrations and
 `create-caller`. The API connects as `payments_app`, created by `docker/postgres-init/01-app-role.sql`.
-That script runs when the data directory is empty, so a volume created before this role existed needs
-`docker compose down -v` once (that deletes the local database).
+That script runs only when the data directory is empty. On a volume created before this role existed,
+create the role in place before `migrate` (V7 grants to it), and keep the data:
+
+```bash
+docker compose exec postgres psql -U payments -d payments \
+  -c "CREATE ROLE payments_app LOGIN PASSWORD 'payments-app-local-only'"
+```
+
+Deleting the volume (`docker compose down -v`) also works, but only for throwaway local data.
 
 ```bash
 DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only ./gradlew run --args=migrate
