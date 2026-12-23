@@ -19,6 +19,7 @@ import io.paymentslab.ledger.SystemAccounts;
 import io.paymentslab.money.TransferAmount;
 import io.paymentslab.outbox.OutboxWriter;
 import io.paymentslab.payments.AccountNotVisibleException;
+import io.paymentslab.payments.HoldSourceNotOwnedException;
 import io.paymentslab.payments.Idempotency;
 import io.paymentslab.payments.IdempotencyKeyExpiredException;
 import io.paymentslab.payments.IdempotencyKeyReusedException;
@@ -193,6 +194,9 @@ public final class HttpApi {
                 (e, request, response) -> problem(response, ApiException.notFound(), null));
         http.exception(TransferNotFoundException.class,
                 (e, request, response) -> problem(response, ApiException.notFound(), null));
+        http.exception(HoldSourceNotOwnedException.class,
+                (e, request, response) -> problem(response, ApiException.invalidAccountCombination(
+                        "The transfer's caller doesn't own its source account. Decline it instead."), null));
         http.exception(InvalidStateTransitionException.class,
                 (e, request, response) -> problem(response, ApiException.invalidStateTransition(), null));
         http.exception(ContentionException.class, (e, request, response) -> {

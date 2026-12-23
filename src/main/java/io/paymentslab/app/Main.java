@@ -1,8 +1,11 @@
 package io.paymentslab.app;
 
+import io.paymentslab.ledger.InvariantChecker;
 import io.paymentslab.payments.IdempotencyPurge;
 import io.paymentslab.platform.AppConfig;
 import io.paymentslab.platform.Migrations;
+import java.io.PrintStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.ToIntFunction;
 import org.flywaydb.core.Flyway;
@@ -15,7 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Entry point: {@code serve} (default), {@code migrate}, {@code create-caller},
+ * Entry point: {@code serve} (default), {@code migrate}, {@code check-invariants}, {@code create-caller},
  * {@code enable-idempotency-purge}, {@code purge-idempotency} or {@code disable-idempotency-purge}.
  */
 public final class Main {
@@ -30,6 +33,7 @@ public final class Main {
         switch (command) {
             case "serve" -> serve(config);
             case "migrate" -> migrate(config);
+            case "check-invariants" -> System.exit(checkInvariants(config, System.out));
             case "create-caller" -> System.exit(createCaller(config, List.of(args).subList(1, args.length)));
             case "purge-idempotency" -> purgeIdempotency(config);
             case "enable-idempotency-purge" -> withMaintenanceDb(config, IdempotencyPurge::enable);
@@ -38,7 +42,7 @@ public final class Main {
                 return 0;
             });
             default -> {
-                System.err.println("usage: payments-lab [serve | migrate | enable-idempotency-purge | purge-idempotency"
+                System.err.println("usage: payments-lab [serve | migrate | check-invariants | enable-idempotency-purge | purge-idempotency"
                         + " | disable-idempotency-purge | create-caller --role CUSTOMER|OPERATOR --name NAME]");
                 System.exit(2);
             }
@@ -60,6 +64,21 @@ public final class Main {
         MigrationInfo current = flyway.info().current();
         log.info("applied {} migration(s); schema now at version {}",
                 result.migrationsExecuted, current == null ? "none" : current.getVersion());
+    }
+
+    /**
+     * Prints one line per invariant violation (DESIGN §5), as the migration user. Exit code 0 when
+     * there is none, 1 otherwise. The upgrade runbook runs it before traffic returns.
+     */
+    static int checkInvariants(AppConfig config, PrintStream out) {
+        List<InvariantChecker.Violation> violations = new ArrayList<>();
+        withMaintenanceDb(config, db -> {
+            violations.addAll(new InvariantChecker().check(db));
+            return 0;
+        });
+        violations.forEach(v -> out.println(v.invariant() + " " + v.detail()));
+        log.info("{} invariant violation(s)", violations.size());
+        return violations.isEmpty() ? 0 : 1;
     }
 
     /** Package-private for {@code MaintenanceCommandsSpec}. */

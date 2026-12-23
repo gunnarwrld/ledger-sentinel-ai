@@ -184,6 +184,25 @@ relay committed `PUBLISHED`.
   effect once, 0 leases, 0 queued (round 1: 5 leases). New unit `InProcessOutboxQueueSpec` (2).
   `OutboxCrashSpec` (C1–C6 and the kill -9 restart) and `OutboxDeliveryApiSpec` pass.
 
+### 2026-12-23 · Review fixes for #14, round 3: foreign holds, review keys, one upgrade procedure
+
+Review findings (High): (1) approving a held payment posted it without checking that its recorded
+caller owns the source; a hold imported from before screening could debit another owner. (2) A review
+key, like a reversal key, had no record after purge. (3) The cutover text was not one procedure and
+did not stop every writer.
+
+- `TransferService.review` checks ownership before an approval posts; otherwise
+  `HoldSourceNotOwnedException` → 422 `INVALID_ACCOUNT_COMBINATION`, the payment stays held, and a
+  decline still works. AI-proposed: refuse and keep the hold rather than decline it automatically.
+- Review keys: #13's purge keeps every snapshot outside `PURGEABLE`, so nothing changes in code here.
+- README "Upgrading a database that has data" is now one procedure from `main` to this build: stop
+  every writer and check `pg_stat_activity`, record a write fingerprint, back up, create the role,
+  `migrate`, `check-invariants` (new command), restore only if the fingerprint is unchanged, then start
+  this build without traffic and check readiness. Fix forward after that.
+- **Verified here** (integration, local PostgreSQL 16.16): `FraudUpgradeSpec` foreign hold (without the
+  check the approval is 200 and bob loses 300); `FraudApiSpec` review key across purge (without #13's
+  purge filter the approval after purge is 200); `MaintenanceCommandsSpec` `check-invariants`.
+
 ### 2026-12-23 · Review fixes for #14, round 2: held payments, cutover, contract
 
 Review findings: (High) V10 still failed on a schema-valid V9 database holding a `REVIEW_REQUIRED`

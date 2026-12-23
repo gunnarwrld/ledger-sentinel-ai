@@ -116,6 +116,7 @@ public final class TransferService {
      *
      * @throws TransferNotFoundException if there is no such transfer
      * @throws InvalidStateTransitionException unless the transfer is REVIEW_REQUIRED
+     * @throws HoldSourceNotOwnedException on approval, if the recorded caller does not own the source
      */
     public Transfer review(DSLContext tx, UUID transferId, boolean approve) {
         PaymentsRecord payment = tx.selectFrom(PAYMENTS).where(PAYMENTS.ID.eq(transferId)).forNoKeyUpdate().fetchOne();
@@ -134,6 +135,10 @@ public final class TransferService {
                     "transfer.declined");
         }
         TransferCommand command = commandFrom(payment);
+        // create() checked ownership, but a hold imported from before screening never went through it.
+        if (accounts.findOwned(tx, command.callerId(), command.source()).isEmpty()) {
+            throw new HoldSourceNotOwnedException();
+        }
         try {
             UUID entryId = ledger.post(tx, entry(command)).entryId();
             return finishReview(tx, payment, PaymentStatus.POSTED, null, entryId, screened, "transfer.posted");

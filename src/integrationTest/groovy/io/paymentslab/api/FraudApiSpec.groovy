@@ -10,6 +10,7 @@ import io.paymentslab.ledger.FundingService
 import io.paymentslab.ledger.InvariantChecker
 import io.paymentslab.ledger.LedgerService
 import io.paymentslab.money.TransferAmount
+import io.paymentslab.payments.IdempotencyPurge
 import io.paymentslab.platform.DbRoles
 import io.paymentslab.support.ApiClient
 import io.paymentslab.support.CallerFixtures
@@ -19,6 +20,7 @@ import io.paymentslab.support.LedgerFixtures
 import io.paymentslab.support.LogCapture
 import io.paymentslab.support.TestDatabase
 import io.paymentslab.support.TestDatabases
+import org.jooq.impl.DSL
 import spock.lang.Shared
 import spock.lang.Specification
 
@@ -181,6 +183,69 @@ class FraudApiSpec extends Specification {
         balance(source) == 4_000
     }
 
+    def "after purge one operator's review key still cannot approve a second held transfer, not even through an older writer"() {
+        given: "a fresh operator approves held A with key K; held B waits"
+        def reviewer = CallerFixtures.operator(db.dsl)
+        def sourceA = funded(20_000)
+        def sourceB = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def a = json(transfer(alice, newKey(), sourceA, destination, 11_000, null))
+        def b = json(transfer(alice, newKey(), sourceB, destination, 11_000, null))
+        assert [a.status, b.status] == ["REVIEW_REQUIRED", "REVIEW_REQUIRED"]
+        def key = newKey()
+        def first = review(reviewer, a.id, key)
+
+        when: "before purge, K on B"
+        def before = review(reviewer, b.id, key)
+
+        then: "refused by the fingerprint; B is still held and nothing moved"
+        first.statusCode() == 200
+        json(first).status == "POSTED"
+        before.statusCode() == 422
+        json(before).code == "IDEMPOTENCY_KEY_REUSED"
+        stillHeld(b.id, sourceB, destination)
+
+        when: "the reviewer's and alice's snapshots expire and purge runs"
+        def snapshot = keyRow(reviewer.id, key)
+        db.dsl.execute("UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE caller_id IN (?::uuid, ?::uuid)",
+                reviewer.id, alice.id)
+        IdempotencyPurge.enable(db.dsl)
+        def deleted = IdempotencyPurge.run(db.dsl, 100)
+
+        then: "alice's transfer snapshots, which have a backstop, are gone"
+        deleted >= 2
+        db.dsl.fetchValue("SELECT count(*) FROM idempotency_keys WHERE caller_id = ?::uuid", alice.id) == 0
+
+        when: "after purge, K on B through this server"
+        def after = review(reviewer, b.id, key)
+
+        then: "still refused, B untouched: the review snapshot was kept unchanged"
+        after.statusCode() == 422
+        json(after).code == "IDEMPOTENCY_KEY_REUSED"
+        stillHeld(b.id, sourceB, destination)
+        keyRow(reviewer.id, key) == snapshot
+
+        when: "an older writer claims K with the SQL it sends (as payments_app)"
+        def legacy = DSL.using(db.jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD)
+        def claimed = legacy.execute(V7_CLAIM, reviewer.id, "transfer.review", key, new byte[32])
+
+        then: "its claim inserts nothing, so it reads the kept snapshot, whose fingerprint (A's) refuses B"
+        claimed == 0
+        keyRow(reviewer.id, key) == snapshot
+        stillHeld(b.id, sourceB, destination)
+
+        when: "control: an independent key approves B"
+        def other = review(reviewer, b.id, newKey())
+
+        then:
+        other.statusCode() == 200
+        json(other).status == "POSTED"
+        balance(sourceB) == 9_000
+
+        cleanup:
+        legacy?.close()
+    }
+
     def "logs carry the decision and the rule code, and not the reference, the key, or a balance"() {
         given:
         def source = funded(40_000)
@@ -219,6 +284,29 @@ class FraudApiSpec extends Specification {
         db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, account, TransferAmount.of(amount, EUR)) }
         account
     }
+
+    private HttpResponse review(TestCaller reviewer, Object transferId, String key) {
+        api.post("/v1/admin/reviews/$transferId", reviewer.bearer, key, '{"decision":"APPROVE"}')
+    }
+
+    /** B still REVIEW_REQUIRED: no entry, only its review event, and balances as after A's approval. */
+    private void stillHeld(String transferId, UUID source, UUID destination) {
+        assert db.dsl.fetchValue("SELECT status FROM payments WHERE id = ?::uuid", transferId) == "REVIEW_REQUIRED"
+        assert !screening(transferId).entry
+        assert outboxTypes(transferId) == ["transfer.review"]
+        assert balance(source) == 20_000
+        assert balance(destination) == 11_000
+    }
+
+    private List keyRow(UUID caller, String key) {
+        def row = db.dsl.fetchOne("""SELECT encode(request_hash, 'hex'), response_status, response_body, resource_id::text
+                FROM idempotency_keys WHERE caller_id = ?::uuid AND operation = 'transfer.review' AND idempotency_key = ?""",
+                caller, key)
+        row == null ? null : row.intoList()
+    }
+
+    // The claim a V7 server (#15) sends for every POST, copied from PostgreSQL's statement log.
+    private static final String V7_CLAIM = 'insert into "public"."idempotency_keys" ("caller_id", "operation", "idempotency_key", "request_hash") values (cast(? as uuid), ?, ?, ?) on conflict ("caller_id", "operation", "idempotency_key") do nothing'
 
     private Map screening(String transferId) {
         def row = db.dsl.fetchOne("""

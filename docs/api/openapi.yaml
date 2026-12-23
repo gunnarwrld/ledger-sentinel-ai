@@ -268,7 +268,9 @@ paths:
       summary: Approve or decline a REVIEW_REQUIRED transfer. Operators only.
       description: >
         Approval re-checks funds at that moment and may still decline (DESIGN A5). The stored
-        answer is POSTED or DECLINED. A transfer that is not REVIEW_REQUIRED gets 409.
+        answer is POSTED or DECLINED. A transfer that is not REVIEW_REQUIRED gets 409. Approving a
+        held transfer whose caller does not own its source gets 422 INVALID_ACCOUNT_COMBINATION and
+        it stays held (only a hold from before screening can be like this); declining it works.
       parameters:
         - $ref: "#/components/parameters/TransferId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -294,6 +296,7 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "411": { $ref: "#/components/responses/LengthRequired" }
         "413": { $ref: "#/components/responses/ContentTooLarge" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
 
   /metrics:
     get:

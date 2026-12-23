@@ -142,23 +142,36 @@ are for local use only.
 
 ## Upgrading a database that has data
 
-Migrations change what a writer must send, so an older server must not keep writing across them.
+One procedure, from the version on `main` (schema V6) straight to this build. `migrate` applies every
+pending migration it bundles (V7 to V10), and older builds cannot write correctly across them: V10
+makes the fraud columns mandatory, so a build before V10 has its transfers refused (`23502`), while
+its fundings and reversals would still post. So no older build may run against the database once
+step 4 starts, and no build in between is ever started.
 
-**V10 (fraud decision).** V10 makes `fraud_ruleset`, `fraud_outcome` and `fraud_reasons` mandatory on
-`payments`. A server built before V10 does not send them, so its transfers fail with `23502` once V10
-is applied. Cut over in this order:
+1. **Stop every writer.** Every `serve` process (it also runs the outbox worker), every scheduled
+   `purge-idempotency`, and nobody running `create-caller`. Taking a server out of the load balancer
+   is not enough. Then check, as the migration user, that no other session is connected:
+   `SELECT usename, application_name, client_addr FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();`
+   must return no rows.
+2. **Record what has been written, then back up.** Save the output of
+   `SELECT (SELECT count(*) FROM callers), (SELECT count(*) FROM idempotency_keys), (SELECT count(*) FROM journal_entries), (SELECT max(updated_at) FROM payments);`
+   Every acknowledged API write stores an idempotency snapshot, so these numbers change with any write.
+   Then take the backup (`pg_dump -Fc`).
+3. **Create the runtime role** if the database does not have it yet: `CREATE ROLE payments_app LOGIN
+   PASSWORD '…'` (V7 grants to it; see "Run locally").
+4. **Migrate with this build:** `DB_MIGRATION_USER=… ./gradlew run --args=migrate`. It logs the schema
+   version; it must be 10. Old payments become `UNSCREENED` (ruleset `none`, no reasons). A held
+   `REVIEW_REQUIRED` payment stays held, with no screening evidence made up: an operator approves it
+   (approval re-checks the source's owner and its funds) or declines it with `POST /v1/admin/reviews/{id}`.
+5. **Check before traffic returns:** `./gradlew run --args=check-invariants` must print nothing and exit 0.
+6. **Decide.** If step 4 or 5 failed, restore: first run step 2's query again; only if it gives the same
+   numbers (nothing has been written since the backup), restore the backup and start the old build.
+   Otherwise fix forward.
+7. **Start this build** (`DB_USER=payments_app`) on one server without traffic; `GET /health/ready` must
+   answer 200. Then start the others and send traffic.
 
-1. Drain the old writers: stop every server (or take it out of the load balancer and wait for its
-   requests to finish). Nothing writes payments now.
-2. Back up the database, then run `migrate`. Old payments become `UNSCREENED` (ruleset `none`, no
-   reasons). A held `REVIEW_REQUIRED` payment stays held, with no screening evidence made up: an
-   operator still approves (approval re-checks funds) or declines it with `POST /v1/admin/reviews/{id}`.
-3. Start the servers built with V10 and send traffic again.
-
-V10 is forward-only. If the new build has to go, fix forward. Going back to an old build needs the
-database from step 2's backup, which loses every payment made since; do this only before traffic resumed.
-An old build left running against the V10 schema fails closed: the database refuses its payment
-inserts, so it moves no money, but it cannot create transfers.
+From step 7 on, fix forward only: never restore the backup (it would lose every write since) and never
+start an older build. Purge stays as it was; enable it only once every server runs this build.
 
 ## License
 

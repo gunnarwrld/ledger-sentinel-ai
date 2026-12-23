@@ -200,6 +200,71 @@ class FraudUpgradeSpec extends Specification {
         db?.close()
     }
 
+    def "a held payment from before screening whose caller does not own the source cannot be approved, and can be declined"() {
+        given: "a database at V9 with a REVIEW_REQUIRED payment naming alice as caller and bob's funded account as source"
+        def db = TestDatabases.createEmpty()
+        App app = null
+        Flyway.configure().dataSource(db.dataSource).locations("classpath:db/migration")
+                .placeholders([appRole: DbRoles.APP]).target("9").load().migrate()
+        def alice = CallerFixtures.customer(db.dsl)
+        def bob = CallerFixtures.customer(db.dsl)
+        def operator = CallerFixtures.operator(db.dsl)
+        def bobs = UUID.randomUUID()
+        def alices = UUID.randomUUID()
+        def funding = UUID.randomUUID()
+        def held = UUID.randomUUID()
+        db.inTransaction { tx ->
+            tx.execute("INSERT INTO accounts (id, owner_id, kind, currency) VALUES (?::uuid, ?::uuid, 'CUSTOMER', 'EUR')", bobs, bob.id)
+            tx.execute("INSERT INTO accounts (id, owner_id, kind, currency) VALUES (?::uuid, ?::uuid, 'CUSTOMER', 'EUR')", alices, alice.id)
+            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", funding)
+            tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'EUR', -1000), (?::uuid, ?::uuid, 'EUR', 1000)""",
+                    funding, SYSTEM, funding, bobs)
+            tx.execute("""INSERT INTO fundings (journal_entry_id, operator_id, idempotency_key, account_id, amount_minor)
+                    VALUES (?::uuid, ?::uuid, 'legacy-funding', ?::uuid, 1000)""", funding, operator.id, bobs)
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor - 1000 WHERE id = ?::uuid", SYSTEM)
+            tx.execute("UPDATE accounts SET balance_minor = 1000 WHERE id = ?::uuid", bobs)
+            tx.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
+                            currency, amount_minor, status)
+                    VALUES (?::uuid, ?::uuid, 'legacy-foreign-hold', ?::uuid, ?::uuid, 'EUR', 300, 'REVIEW_REQUIRED')""",
+                    held, alice.id, bobs, alices)
+        }
+        Migrations.migrate(db.dataSource)
+        def entriesBefore = db.dsl.fetchValue("SELECT count(*) FROM journal_entries")
+
+        when: "an operator approves it through the API, as payments_app"
+        app = App.start(db.appConfig())
+        def api = new ApiClient(app.port())
+        def approved = api.post("/v1/admin/reviews/$held", operator.bearer, CallerFixtures.newKey(), '{"decision":"APPROVE"}')
+
+        then: "refused; it stays held, and no money, entry or event moved"
+        approved.statusCode() == 422
+        json(approved).code == "INVALID_ACCOUNT_COMBINATION"
+        db.dsl.fetchValue("SELECT status FROM payments WHERE id = ?::uuid", held) == "REVIEW_REQUIRED"
+        db.dsl.fetchValue("SELECT count(*) FROM journal_entries") == entriesBefore
+        db.dsl.fetchValue("SELECT count(*) FROM outbox_events WHERE aggregate_id = ?::uuid", held) == 0
+        balanceOf(db, bobs) == 1000
+        balanceOf(db, alices) == 0
+
+        when: "the operator declines it instead"
+        def declined = api.post("/v1/admin/reviews/$held", operator.bearer, CallerFixtures.newKey(), '{"decision":"DECLINE"}')
+
+        then: "it is DECLINED and still nothing moved"
+        declined.statusCode() == 200
+        json(declined).status == "DECLINED"
+        json(declined).declineReason == "RISK_DECLINED"
+        balanceOf(db, bobs) == 1000
+        balanceOf(db, alices) == 0
+        db.dsl.fetchValue("SELECT count(*) FROM journal_entries") == entriesBefore
+
+        and:
+        new InvariantChecker().check(db.dsl) == []
+
+        cleanup:
+        app?.close()
+        db?.close()
+    }
+
     private static long balanceOf(db, UUID account) {
         db.dsl.fetchValue("SELECT balance_minor FROM accounts WHERE id = ?::uuid", account) as long
     }
