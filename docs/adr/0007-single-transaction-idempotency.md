@@ -26,7 +26,8 @@ request. The row stays uncommitted until the end of the transaction, so:
 - Snapshots are kept 7 days, then `purge-idempotency` deletes them. `UNIQUE (caller_id, idempotency_key)`
   on `payments`, `UNIQUE (operator_id, idempotency_key)` on `fundings` and `UNIQUE (owner_id, opening_idempotency_key)`
   on `accounts` block a second transfer, funding or account opening forever (`409 IDEMPOTENCY_KEY_EXPIRED`
-  after the snapshot is purged).
+  after the snapshot is purged). Only those three operations are purged; a reversal snapshot is the
+  only record of its key, so it is kept.
 - Purge runs as the migration user and is off until `enable-idempotency-purge`, which first rebuilds any
   missing backstop from the snapshots. A server older than V8 writes only the snapshot and replays from
   it alone, so purge must stay off while one can still write. Each purge batch also rebuilds the

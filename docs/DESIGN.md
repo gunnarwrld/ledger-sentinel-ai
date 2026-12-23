@@ -279,7 +279,7 @@ index until the first transaction commits or rolls back. That wait *is* the "in 
 | Validation / auth / not-found errors | Not stored (no business decision was made); retrying is deterministic |
 | Business outcomes (POSTED, DECLINED, REVIEW_REQUIRED) | Stored and replayed |
 | Same key, different caller or operation | Independent; no collision |
-| Expiration | Response snapshots kept 7 days. `purge-idempotency` deletes expired snapshots in batches (schedule it by cron; a Kubernetes CronJob is Phase 6). Afterwards a transfer, funding or account opening cannot be repeated: `payments`, `fundings` and `accounts.opening_idempotency_key` keep uniqueness forever. The API returns `409 IDEMPOTENCY_KEY_EXPIRED`. Transfers and accounts also send `Location` (`/v1/transfers/{id}`, `/v1/accounts/{id}`). Fundings name the journal entry id in `detail` |
+| Expiration | Response snapshots kept 7 days. `purge-idempotency` deletes expired snapshots in batches (schedule it by cron; a Kubernetes CronJob is Phase 6). Afterwards a transfer, funding or account opening cannot be repeated: `payments`, `fundings` and `accounts.opening_idempotency_key` keep uniqueness forever. Snapshots of other operations (reversals) have no such backstop and are never purged. The API returns `409 IDEMPOTENCY_KEY_EXPIRED`. Transfers and accounts also send `Location` (`/v1/transfers/{id}`, `/v1/accounts/{id}`). Fundings name the journal entry id in `detail` |
 
 **Internal retries:** the whole transaction is retried on `40P01` (deadlock), `40001` (serialization)
 and `55P03` *at the account-lock step* (contention). At most 3 attempts, with exponential backoff

@@ -47,6 +47,28 @@ WHERE k.operation = 'account.create'
   AND k.response_status IS NOT NULL
   AND k.resource_id = a.id;
 
+-- The FUNDING entries that no snapshot names, so V8 could not key them: written outside the API,
+-- they never had a key to protect. Recorded by id, once, so a later check can tell them from a
+-- funding whose fundings row went missing (a snapshot purged since V8 can no longer tell). Append-only.
+CREATE TABLE fundings_without_key (
+  journal_entry_id uuid PRIMARY KEY REFERENCES journal_entries (id)
+);
+
+CREATE TRIGGER fundings_without_key_append_only
+  BEFORE UPDATE OR DELETE ON fundings_without_key
+  FOR EACH ROW EXECUTE FUNCTION ledger_reject_change();
+
+CREATE TRIGGER fundings_without_key_no_truncate
+  BEFORE TRUNCATE ON fundings_without_key
+  FOR EACH STATEMENT EXECUTE FUNCTION ledger_reject_change();
+
+INSERT INTO fundings_without_key (journal_entry_id)
+SELECT e.id
+FROM journal_entries e
+WHERE e.kind = 'FUNDING'
+  AND NOT EXISTS (SELECT 1 FROM fundings f WHERE f.journal_entry_id = e.id)
+  AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.operation = 'funding.create' AND k.resource_id = e.id);
+
 -- A writer older than V8 records a funding or an opening only in its snapshot and answers a retry
 -- from the snapshot alone. Once purge has deleted a snapshot, such a writer would claim the key again
 -- and move money twice. This check closes that for every writer, old or new: at commit, a snapshot

@@ -126,6 +126,23 @@ it was served as the table owner without `ALLOW_PRIVILEGED_DB_USER`.
 - `HealthApiSpec` started `serve` on a container nobody had migrated and expected readiness 200. An
   unmigrated database is now (correctly) unready, so its setup runs `migrate` first, like a real
   deployment. Its assertions are unchanged.
+### 2026-12-23 · Review fixes for #13, round 3: a purged reversal key
+
+Review finding (High): purge deleted every expired snapshot, but only transfers, fundings and openings
+have a permanent backstop. After purge one operator could reverse posted A with key K, then reverse
+posted B with the same K (also through a V7 writer, which only consults the snapshot).
+
+- `IdempotencyPurge` now deletes only `PURGEABLE` operations (`account.create`, `funding.create`,
+  `transfer.create`). Every other snapshot is kept, so a later operation without a backstop is kept by
+  default. AI-proposed: the smaller safe design (keep the snapshots) instead of a new durable key table.
+- V8 (not merged, edited in place) also records by id, in append-only `fundings_without_key`, the
+  FUNDING entries no snapshot names (written outside the API). #21's I11 uses that list instead of a
+  date, because once a snapshot is purged nothing else tells such an entry from a lost `fundings` row.
+- **Verified here** (integration, local PostgreSQL 16.16): `ReversalApiSpec` "after purge one
+  operator's reversal key still cannot reverse a second transfer …": K on B is 422 before and after
+  purge, the V7 claim as `payments_app` inserts nothing, B's status, entries, balances and events are
+  unchanged, and an independent key still reverses B. Without the fix the reversal after purge is 201.
+
 ### 2026-12-23 · Review fixes for #13, round 2: rollback after purge, disable during a batch
 
 Review findings (both High): (1) after a purge, a server older than V8 claims the purged key again and

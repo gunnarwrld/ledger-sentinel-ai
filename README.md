@@ -94,7 +94,8 @@ Logs go to stderr, so stdout carries only the command's output. Don't run it whe
 collected as logs. Every POST needs an `Idempotency-Key`; repeating a request with the same key
 returns the stored response instead of doing the work twice. Snapshots are kept for 7 days.
 `./gradlew run --args=purge-idempotency` deletes the expired ones; the transfer, funding or account
-they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. Purge connects as
+they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. Reversal snapshots are never
+purged: no other record stops their key from reversing a second transfer. Purge connects as
 `DB_MIGRATION_USER` and stays off until `./gradlew run --args=enable-idempotency-purge` has run, once
 every server runs schema version 8 or later. `disable-idempotency-purge` waits for a running batch and
 no batch starts after it. Rolling back to a server older than V8 after a purge stays safe for money: V8

@@ -1,6 +1,7 @@
 package io.paymentslab.payments;
 
 import io.paymentslab.platform.FaultInjector;
+import java.util.List;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
@@ -10,6 +11,10 @@ import org.slf4j.LoggerFactory;
  * Deletes expired idempotency snapshots in batches. The permanent backstops ({@code payments},
  * {@code fundings}, {@code accounts.opening_idempotency_key}) are left in place, so a retry after
  * purge is {@code 409 IDEMPOTENCY_KEY_EXPIRED} rather than a second movement of money.
+ *
+ * <p>Only the operations in {@link #PURGEABLE} are purged: those with a permanent backstop. Every
+ * other snapshot (a reversal, any operation added later) is kept, because it is the only record that
+ * its key was used: without it the same caller and key could act on a different resource.
  *
  * <p>Purge is off until {@link #enable} runs. Enable it once every server runs V8 or later. A server
  * older than V8 records a funding or an account opening only in its snapshot and answers a retry from
@@ -58,6 +63,14 @@ public final class IdempotencyPurge {
                   AND a.opening_idempotency_key IS NULL""".formatted(source);
     }
 
+    /**
+     * Operations whose effect stays unique without the snapshot. Reversals ({@code transfer.reverse})
+     * have no such backstop yet, so their snapshots are never purged.
+     */
+    public static final List<String> PURGEABLE = List.of("account.create", "funding.create", "transfer.create");
+
+    private static final String PURGEABLE_SQL = String.join(", ", PURGEABLE.stream().map(op -> "'" + op + "'").toList());
+
     private IdempotencyPurge() {}
 
     /**
@@ -88,9 +101,10 @@ public final class IdempotencyPurge {
     }
 
     /**
-     * Deletes every snapshot with {@code expires_at < now()} and a stored response. Rows still in
-     * flight (no response) and unexpired rows stay. Each batch first fills any missing backstop from
-     * the snapshots it is about to delete, in the same statement. Each batch is its own transaction
+     * Deletes every snapshot of a {@link #PURGEABLE} operation with {@code expires_at < now()} and a
+     * stored response. Rows still in flight (no response), unexpired rows and other operations stay.
+     * Each batch first fills any missing backstop from the snapshots it is about to delete, in the
+     * same statement. Each batch is its own transaction
      * and first locks the gate row {@code FOR SHARE}; if purge was disabled meanwhile, the run stops
      * there. Safe to run twice: the second run deletes nothing.
      *
@@ -138,12 +152,13 @@ public final class IdempotencyPurge {
                   SELECT ctid AS row_id, caller_id, operation, idempotency_key, response_status, resource_id
                   FROM idempotency_keys
                   WHERE expires_at < now() AND response_status IS NOT NULL
+                    AND operation IN (%s)
                   ORDER BY expires_at
                   LIMIT ?
                   FOR UPDATE SKIP LOCKED),
                 funded AS (%s RETURNING 1),
                 opened AS (%s RETURNING 1)
                 DELETE FROM idempotency_keys WHERE ctid IN (SELECT row_id FROM batch)"""
-                .formatted(reconcileFundings("batch"), reconcileOpenings("batch")), batchSize);
+                .formatted(PURGEABLE_SQL, reconcileFundings("batch"), reconcileOpenings("batch")), batchSize);
     }
 }

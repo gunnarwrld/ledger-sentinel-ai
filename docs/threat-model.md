@@ -70,7 +70,7 @@ flowchart LR
 ## Data retention and audit (outline; detailed in Phase 5)
 
 - Journal, postings and payments: kept indefinitely (append-only by design).
-- Idempotency response snapshots: 7 days, then deleted by `purge-idempotency`. Payment, funding and account-opening uniqueness stays, so a retry after purge is `409 IDEMPOTENCY_KEY_EXPIRED`. Purge runs as the migration user, stays off until enabled after every server is on V8, and rebuilds missing backstops before deleting.
+- Idempotency response snapshots: 7 days, then deleted by `purge-idempotency` (reversal snapshots are kept: nothing else records their key). Payment, funding and account-opening uniqueness stays, so a retry after purge is `409 IDEMPOTENCY_KEY_EXPIRED`. Purge runs as the migration user, stays off until enabled after every server is on V8, and rebuilds missing backstops before deleting.
 - Application logs: no balances, references or credentials. Retention set by the log platform.
 
 ## Out of scope
