@@ -18,7 +18,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 | **Phase 2 overall** | **VERIFIED**; waiting for the student's review |
 | Phase 3: outbox, recovery demos | PLANNED |
 | Phase 4: fraud rules, Redis velocity | PLANNED |
-| Phase 5: ops and security | PLANNED |
+| Phase 5: ops and security | PLANNED (runtime DB role **VERIFIED**, ADR 0011) |
 | Phase 6: benchmarks, Kubernetes | PLANNED |
 
 ### Phase 1 acceptance (DESIGN §12)
@@ -82,18 +82,18 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   row. Acceptable for an operator action; measure in Phase 6.
 - `LedgerModelSpec` runs one operation at a time; concurrency is covered by the concurrency specs, not
   the model. A seed replays exactly only with the same generator code. The spec adds about 40 s to the suite.
-- Idempotency snapshots record a 7-day expiry, but nothing purges them yet (Phase 5). Request bodies
-  have no size limit yet (Phase 5, T16). `TxRunner` retries aren't logged or counted (metrics in Phase 5).
+- Idempotency snapshots expire after 7 days and `purge-idempotency` deletes them (V8). Scheduling the
+  command (cron now, Kubernetes CronJob in Phase 6) is still open. `TxRunner` retries aren't logged or
+  counted (metrics in Phase 5).
 - Account reads are owner-only, operators included, as the contract says. Revisit if operator tooling
   needs to read balances.
-- Only `Exception`s reach the problem+json handler. An `Error` (for example `StackOverflowError`)
-  would get Jetty's default error page, which may include a stack trace. Not checked yet; Phase 5.
 - Concurrency is proven at the service level only so far (two threads per direction on two
   accounts). The API-level specs (duplicates, overdraft races, hot account) come in Slice 2d.
 - A reversal the receiver can't cover leaves no record anywhere (ADR 0010): tracking such cases needs a
   dispute or case record, not in scope.
-- Fundings record their operator only in the 7-day idempotency snapshot; reversals record theirs on the
-  payment (`reversed_by`). A full audit trail is Phase 5 (T7).
+- Fundings record their operator, key, account and amount on an append-only `fundings` row (V8).
+  Reversals record theirs on the payment (`reversed_by`). Correlation ids and a fuller audit log are
+  still Phase 5 (T7).
 - Each entry costs three balance-trigger checks at commit (one per posting, one for the entry). Fine
   at this scale; measure in Phase 6.
 - The dev-only DB password default in `AppConfig` must become required outside local dev (Phase 5).
@@ -108,6 +108,130 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2026-12-23 · Review fix for #15, round 2: no journal, no verdict
+
+Review finding (High): a missing `journal_entries` counted as "does not own". A non-superuser migration
+login started as `serve` before V2 passed the check, the gate cached it, and after that login migrated
+it was served as the table owner without `ALLOW_PRIVILEGED_DB_USER`.
+
+- `RuntimeDbUser` now keeps the check pending while `public.journal_entries` does not exist (a superuser
+  is still refused at once; the override still lets any user start). README and ADR 0011 also say how
+  to create `payments_app` in place on a database with data, instead of deleting the volume.
+- **Verified here** (integration specs against a local PostgreSQL 16.16 standing in for the CI
+  container; CI uses 18): new `RuntimeRoleSpec` feature: serve as a non-superuser schema owner on an
+  empty database, readiness 503 and the log says the journal does not exist; migrate as that login;
+  the next probe refuses it, `/v1` 503, nothing stored. Without the fix it fails (readiness 200 before
+  migration). With the fix all 13 `RuntimeRoleSpec` features pass.
+- `HealthApiSpec` started `serve` on a container nobody had migrated and expected readiness 200. An
+  unmigrated database is now (correctly) unready, so its setup runs `migrate` first, like a real
+  deployment. Its assertions are unchanged.
+### 2026-12-23 · Review fixes for #13, round 3: a purged reversal key
+
+Review finding (High): purge deleted every expired snapshot, but only transfers, fundings and openings
+have a permanent backstop. After purge one operator could reverse posted A with key K, then reverse
+posted B with the same K (also through a V7 writer, which only consults the snapshot).
+
+- `IdempotencyPurge` now deletes only `PURGEABLE` operations (`account.create`, `funding.create`,
+  `transfer.create`). Every other snapshot is kept, so a later operation without a backstop is kept by
+  default. AI-proposed: the smaller safe design (keep the snapshots) instead of a new durable key table.
+- V8 (not merged, edited in place) also records by id, in append-only `fundings_without_key`, the
+  FUNDING entries no snapshot names (written outside the API). #21's I11 uses that list instead of a
+  date, because once a snapshot is purged nothing else tells such an entry from a lost `fundings` row.
+- **Verified here** (integration, local PostgreSQL 16.16): `ReversalApiSpec` "after purge one
+  operator's reversal key still cannot reverse a second transfer …": K on B is 422 before and after
+  purge, the V7 claim as `payments_app` inserts nothing, B's status, entries, balances and events are
+  unchanged, and an independent key still reverses B. Without the fix the reversal after purge is 201.
+
+### 2026-12-23 · Review fixes for #13, round 2: rollback after purge, disable during a batch
+
+Review findings (both High): (1) after a purge, a server older than V8 claims the purged key again and
+credits twice (it writes no `fundings` row and answers retries from the snapshot only); disabling first
+did not help. (2) `run` checked the gate once, so a batch could still delete after `disable` returned.
+
+- V8 (not merged, edited in place) adds `idempotency_key_not_expired`, a deferred constraint trigger on
+  `idempotency_keys` inserts, the same pattern as V4's `idempotency_keys_have_response`. At commit it
+  refuses (23505) a snapshot whose key already has a `fundings` row or an account opening for another
+  resource. This version's writers look the backstop up first and roll back with 409, so they never
+  reach it; a first use and a normal replay are unaffected. AI-proposed: make the old writer safe
+  rather than refuse it outright, so a rollback keeps serving new keys.
+- `IdempotencyPurge.run` runs each batch in its own transaction, which first locks the gate row
+  `FOR SHARE` and stops if it is gone. `disable`'s DELETE therefore waits for a running batch.
+- **Verified here** (integration specs, local PostgreSQL 16.16): four new `IdempotencyPurgeSpec`
+  features. Two replay the V7 server's own statements (captured from PostgreSQL's statement log while
+  #15's FundingApiSpec and AccountCreationApiSpec ran) as `payments_app` on a database at V8: fund or
+  open under K, purge, retry K. Without the V8 check both retries commit (second credit, second
+  account); with it the commit is refused and balance and accounts are unchanged. Two use new fault
+  points: disable between batches → 1 deleted, 2 kept (3 deleted before the fix); disable during a
+  batch is seen waiting on the lock (did not wait before the fix). All 11 features pass.
+
+### 2026-12-23 · Review fixes for #13: purge race, roles and upgrade window
+
+Rebased on #15. The migration is now V8 (V7 is #15's grants).
+
+- **High (race):** a duplicate whose snapshot the purge deleted between the conflicting claim and the
+  read got a 500. `Idempotency` now claims again when the snapshot is gone (at most 3 times); the work
+  then meets the permanent backstop and answers `409 IDEMPOTENCY_KEY_EXPIRED`. Fault point
+  `idempotency.after-conflict` lets a spec run the purge in that gap.
+- **High (roles, with #15):** `purge-idempotency` connected as the runtime user, which cannot delete
+  snapshots. It and the new enable/disable commands now connect as `DB_MIGRATION_USER` (as
+  `create-caller` does). V8 grants `payments_app` `SELECT, INSERT` on `fundings`. AI-proposed: the
+  migration user rather than a new dedicated maintenance role, to avoid a third cluster role.
+- **High (upgrade):** a server older than V8 records a funding only in its snapshot. Purge is now off
+  until `enable-idempotency-purge` (table `idempotency_purge_gate`), which first rebuilds missing
+  `fundings` rows and opening keys from the snapshots. Each purge batch also rebuilds the backstops
+  of the rows it deletes, in the same statement. `disable-idempotency-purge` before any rollback.
+- **Verified here:** `./gradlew test` → 204 run / 0 failed; integration specs compile. Against a
+  local PostgreSQL 18.7: purge refused while disabled; enable rebuilt 1 legacy funding; a later
+  legacy funding was rebuilt by the purge batch (2 deleted, 2 `fundings` rows); its retry threw
+  `IdempotencyKeyExpiredException`; `payments_app` funded (fundings grant) and was refused the purge
+  (permission denied); the purge-in-the-gap duplicate ended in `IdempotencyKeyExpiredException`. A
+  populated V6 database migrated to V8 with the funding backfilled.
+- **IMPLEMENTED, runs in CI:** the new `IdempotencyApiSpec`, `IdempotencyPurgeSpec` and
+  `MaintenanceCommandsSpec` features (no Docker here).
+
+### 2026-12-08 · Idempotency expiry is safe to purge (issue #10)
+
+V8 (V7 before the stack was renumbered) adds an append-only `fundings` row (operator, key, account, amount) and
+`accounts.opening_idempotency_key`. Both are backfilled from snapshots that still exist.
+After `purge-idempotency` deletes an expired snapshot, a retry is `409 IDEMPOTENCY_KEY_EXPIRED`
+and does not move money again. Transfers and account opening also send `Location`. The TTL stays
+7 days; making it configurable (`IDEMPOTENCY_TTL_HOURS`) and scheduling the command are still open.
+
+**Verification:** `./gradlew test` BUILD SUCCESSFUL (198 run / 0 failed / 0 skipped).
+`./gradlew integrationTest` BUILD SUCCESSFUL in 57 s (356 run / 0 failed / 0 errors), including
+`IdempotencyApiSpec` (purged funding, transfer and account opening, plus 20 concurrent expired
+funding retries), `IdempotencyPurgeSpec` (batches, second run, 42501, V6→V8 backfill) and
+`InvariantCheckerSpec`.
+
+### 2026-12-23 · Review fix for #15: privilege check gates database traffic
+
+Review finding (High): when PostgreSQL was down at startup, `serve` skipped the only privilege check, so
+the owner could be served once the pool reconnected, without `ALLOW_PRIVILEGED_DB_USER`.
+
+- `RuntimeDbUserGate` holds the check's result. A refused user still fails startup. A database that
+  cannot be queried leaves the gate closed: liveness answers, readiness and every `/v1` request
+  (authentication included) get 503 `DEPENDENCY_UNAVAILABLE`, and the next probe or request reruns the
+  check. Passed once, it stays open; refused after recovery, it stays closed and logs the user's name.
+- ADR 0011's decision text and the test matrix describe the new behaviour.
+- **Verified here:** `./gradlew test` → 204 run / 0 failed (new `RuntimeDbUserGateSpec`: 4 features).
+  Smoke run against a local PostgreSQL 18.7 started after the app: as the superuser, `/health/live`
+  200 throughout; after recovery `/health/ready` and `/v1/accounts/{id}` stayed 503 and the log
+  showed `database traffic blocked: refusing to serve as database user postgres`. As `payments_app`,
+  `/v1` answered 401 for an unknown key after recovery (traffic allowed).
+- **IMPLEMENTED, runs in CI:** two `RuntimeRoleSpec` features drive the same sequence through a TCP
+  relay in front of the test container (owner refused after recovery, nothing stored; `payments_app`
+  served). Not run here: no Docker on this machine.
+
+### 2026-12-08 · Request body limits and `Error`s (issue #11)
+
+Specified in GitHub issue #11. POST bodies are limited from `Content-Length` before the body is read, and `Error`s that Spark does not catch become the generic 500.
+
+- `HttpApi` rejects a POST under `/v1` whose `Content-Length` is missing (`411 LENGTH_REQUIRED`) or above 16 KiB (`413 CONTENT_TOO_LARGE`, `Connection: close`). The check runs before authentication and never reads the stream, so Spark does not buffer the body. A body of exactly 16 KiB is still parsed.
+- Every route and both `/v1` filters run inside a wrapper that turns `StackOverflowError`, `LinkageError` and `AssertionError` into `IllegalStateException`, which the existing `Exception` mapper logs under a correlation id and answers as problem+json `INTERNAL`. `OutOfMemoryError` and every other `VirtualMachineError` are not caught: wrapping them can hide a JVM that can no longer build a response.
+- Header size is left at Jetty 9.4's default (an oversized header is 431). Spark's embedded server makes `HttpConfiguration` awkward to reach (ADR 0001).
+- Contract: `LENGTH_REQUIRED` and `CONTENT_TOO_LARGE` are on `Problem.code`, and the four implemented POST operations document 411 and 413. T10 and T16 in the threat model, and the test matrix, record the specs.
+- **Verified:** `./gradlew check` → BUILD SUCCESSFUL in 1 min 1 s. `test` 198 run / 0 failed / 0 skipped; `integrationTest` 351 run / 0 failed / 0 skipped. New `ErrorResponsesApiSpec` features: 413 stores nothing, chunked POST is 411, exactly 16 KiB is 400 rather than 413, and a `StackOverflowError` at `transfer.before-commit` is a generic 500 whose body has no stack text while the log has the error under the correlation id. `OpenApiContractSpec` passed. Removing the wrapper from `POST /v1/transfers` made that `StackOverflowError` feature fail; the wrapper was put back before the green run above.
 
 ### 2026-12-08 · Pool exhaustion returns 503 DEPENDENCY_UNAVAILABLE
 
@@ -654,6 +778,25 @@ own rationale.
 | — | Money representation | 0004 | Claude | `long` minor units, checked arithmetic | **Student, 2026-11-03: proposes to accept, pending final confirmation** | "A long stores cents exactly and keeps arithmetic simple for this single-currency system. double can introduce rounding errors; BigDecimal is exact but adds scale and rounding-policy complexity we don't currently need. Checked arithmetic prevents silent overflow." (2026-11-03) |
 | — | License | — | Claude (asked, noting the student's `matchday-hub` uses MIT) | MIT | **Student, 2026-11-04: MIT** | *(none given)* |
 
+### 2026-12-08 · Runtime role `payments_app` (issue #9, ADR 0011)
+
+The API was connecting as Compose's `payments` user, a superuser and the owner of every ledger table,
+so it could disable the append-only triggers. V7 grants `payments_app` only the statements the
+application runs. The role is created outside Flyway. `serve` uses `DB_USER` (default `payments_app`)
+and refuses a superuser or the owner of `journal_entries` unless `ALLOW_PRIVILEGED_DB_USER=true`.
+`migrate` and `create-caller` use `DB_MIGRATION_USER`, falling back to `DB_USER`.
+
+**Green run:** `./gradlew build` → BUILD SUCCESSFUL in 1m 17s. `test` 200 run / 0 failed / 0 skipped;
+`integrationTest` 357 run / 0 failed / 0 skipped. `RuntimeRoleSpec`: the eight forbidden statements
+return SQLSTATE 42501 (`permission denied` or `must be owner`, not the append-only trigger); a
+funding, a transfer, a reversal and an account opening succeed as `payments_app` and
+`InvariantChecker` reports nothing; `serve` refuses the table owner and starts it when
+`ALLOW_PRIVILEGED_DB_USER=true`.
+
+A separate red run of `RuntimeRoleSpec` before the grants was not captured.
+
+**Compose smoke:** `docker compose up -d --wait`, then `migrate` with `DB_MIGRATION_USER=payments` applied 7 migrations (schema version 7). `serve` with the default `DB_USER` logged `dbUser=payments_app` and `dbPassword=***`, and `GET /health/ready` returned 200. `serve` with `DB_USER=payments` exited 1: `refusing to serve as database user payments`. `create-caller` with the migration user created a caller; the key was printed on stdout only.
+
 ## Authorship
 
 Everything below was written by Claude. The last column is for the student's own assessment.
@@ -690,3 +833,4 @@ Everything below was written by Claude. The last column is for the student's own
 | `LedgerService.reverse`, `EntryKind.allowsPostingTo`, the I9 mirror check, `TransferService.reverse`, V6 `reversed_by`, the reversal route | — |
 | Slice 2e specs: `EntryKindSpec`, `ReversalApiSpec`, reversal features in `LedgerServiceSpec`, `InvariantCheckerSpec`, `TransferAtomicitySpec` | — |
 | Slice 2f: `LedgerModel`, `ModelRun`, `LedgerModelSpec`; the per-operation key and boundary features | — |
+| Runtime role: V7 grants, `DbRoles`, `RuntimeDbUser`, `RuntimeRoleSpec`, ADR 0011 | — |

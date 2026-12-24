@@ -1,6 +1,7 @@
 package io.paymentslab.support
 
 import groovy.json.JsonSlurperClassic
+import java.io.ByteArrayInputStream
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -33,10 +34,26 @@ final class ApiClient {
 
     /** A JSON POST. Null {@code authorization} or {@code idempotencyKey} leaves that header out. */
     HttpResponse<String> post(String path, String authorization, String idempotencyKey, String body) {
+        sendPost(path, authorization, idempotencyKey, HttpRequest.BodyPublishers.ofString(body))
+    }
+
+    /** A POST whose body has a known length, so the client sends Content-Length. */
+    HttpResponse<String> postBytes(String path, String authorization, String idempotencyKey, byte[] body) {
+        sendPost(path, authorization, idempotencyKey, HttpRequest.BodyPublishers.ofByteArray(body))
+    }
+
+    /** A chunked POST: no Content-Length, because the stream's length is unknown. */
+    HttpResponse<String> postChunked(String path, String authorization, String idempotencyKey, byte[] body) {
+        sendPost(path, authorization, idempotencyKey,
+                HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(body)))
+    }
+
+    private HttpResponse<String> sendPost(String path, String authorization, String idempotencyKey,
+                                          HttpRequest.BodyPublisher body) {
         def request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
                 .timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .POST(body)
         if (authorization != null) {
             request.header("Authorization", authorization)
         }

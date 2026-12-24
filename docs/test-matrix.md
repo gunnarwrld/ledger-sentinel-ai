@@ -59,7 +59,8 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | T9: no API key in any log line, with our loggers at TRACE (requests and `create-caller`) | `AuthApiSpec`, `CreateCallerCommandSpec` | integration | VERIFIED |
 | T8: the owner reads balance and status in the contract's shape; another customer, an operator, the SYSTEM account and a non-UUID id all get the same 404 body as an unknown id, on both account routes | `AccountApiSpec` | integration | VERIFIED (mutation-checked) |
 | Statement: newest first, signed per account, with kinds and entry ids; empty statement; a page walk has no duplicates or gaps; pages stay stable while postings arrive (keyset, not offset); default limit 50; limits 1 and 200 accepted; 13 invalid limit/cursor queries → 400 naming every bad field | `AccountApiSpec` | integration | VERIFIED (page boundary mutation-checked) |
-| T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
+| T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id; a `StackOverflowError` inside a route → the same generic 500, with no stack text in the body and the stack in the log under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
+| T16: POST `Content-Length` above 16 KiB → 413 `CONTENT_TOO_LARGE`, `Connection: close`, nothing stored; a chunked POST → 411 `LENGTH_REQUIRED`; a body of exactly 16 KiB is parsed (400, not 413) | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | `create-caller`: the key is printed once and works; only its SHA-256 hash is stored; taken and malformed names are refused with nothing stored; `Created.toString()` redacts the key | `CreateCallerCommandSpec` | integration | VERIFIED |
 | The response validator itself rejects missing, undeclared, mistyped and out-of-enum values | `ContractSchemasSpec` | integration | VERIFIED |
 
@@ -72,6 +73,15 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | Strict JSON bodies: amounts only as JSON integers in range (11 rejected forms); exact currency codes; canonical UUIDs; unknown fields rejected; duplicate fields, trailing data and non-objects rejected; all problems reported at once | `RequestBodySpec` | unit | VERIFIED |
 | Transactions: 2 s `lock_timeout`; 40P01, 40001 and 55P03 retried with the failed attempt rolled back; 3 attempts then `ContentionException`; backoff 10 ms then 20 ms ± 50 %; other errors not retried; a real deadlock is retried and both sides finish | `TxRunnerSpec` | integration | VERIFIED |
 | I11: same key and payload → byte-identical replay with `Idempotent-Replayed: true`, money moved once; rewritten payloads (field order, whitespace, UUID case) still replay; different payload → 422 and the original stays replayable; keys are per caller; validation errors and refusals aren't stored; missing key → `IDEMPOTENCY_KEY_MISSING`, malformed → `VALIDATION_FAILED` | `IdempotencyApiSpec` | integration | VERIFIED (mutation-checked) |
+| I11 after expiry: a purged funding, transfer or account-opening key returns `409 IDEMPOTENCY_KEY_EXPIRED` (Location for transfers and accounts; journal entry id in the detail for fundings) and nothing moves again; 20 concurrent retries of an expired funding key all get 409 and one FUNDING entry | `IdempotencyApiSpec` | integration | VERIFIED |
+| `purge-idempotency` deletes only expired snapshots, in batches, and a second run deletes nothing; `fundings` rejects UPDATE/DELETE/TRUNCATE with 42501; V8 backfills fundings and opening keys from snapshots still present at V6 | `IdempotencyPurgeSpec` | integration | VERIFIED |
+| I11: a FUNDING entry with no `fundings` row is reported | `InvariantCheckerSpec` | integration | VERIFIED |
+| A duplicate whose snapshot is purged between its conflicting claim and its read claims again and gets `409 IDEMPOTENCY_KEY_EXPIRED`, not 500; one FUNDING entry | `IdempotencyApiSpec` | integration | IMPLEMENTED (runs in CI) |
+| Purge refuses until `enable-idempotency-purge`; enabling and each purge batch rebuild the `fundings` row of a funding an older server recorded only as a snapshot, so its retry is refused; disabling stops purge again; `payments_app` can neither enable nor purge (42501) | `IdempotencyPurgeSpec` | integration | IMPLEMENTED (runs in CI) |
+| A server at V7, replayed with the exact SQL it sends, cannot fund twice or open a second account with a key whose snapshot was purged: V8's deferred `idempotency_key_not_expired` check refuses the commit (23505), the money and the account exist once | `IdempotencyPurgeSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| `disable-idempotency-purge` between two batches stops the run (nothing deleted after it returns); issued during a batch it waits on the gate row until that batch commits, and no further batch runs | `IdempotencyPurgeSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| After purge, one operator's reversal key still cannot reverse a second transfer: purge keeps reversal snapshots, so the API (and a V7 writer's claim, as `payments_app`) gets the stored fingerprint and refuses (422); B's entries, balances, status and events are unchanged before and after purge; an independent key still reverses B | `ReversalApiSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| `purge-idempotency` deletes an expired snapshot with the production roles (runtime `payments_app`, purge as the migration user) | `MaintenanceCommandsSpec` | integration | IMPLEMENTED (runs in CI) |
 | I11 under concurrency: 20 simultaneous duplicates → one funding, identical responses, 19 replays; a mid-flight duplicate replays the committed response, takes over after a rollback, or gets 409 with `Retry-After: 1` after `lock_timeout` | `IdempotencyApiSpec` | integration | VERIFIED (mutation-checked) |
 | `POST /v1/accounts`: a customer opens an ACTIVE, zero-balance EUR account only they can read; operators get 403; 7 invalid bodies (including `ownerId` and `balanceMinor`) → 400 and nothing created | `AccountCreationApiSpec` | integration | VERIFIED |
 | `POST /v1/admin/fundings` (T18): one FUNDING entry the owner sees; customers get 403; unknown account → 404; SYSTEM account → 422 `INVALID_ACCOUNT_COMBINATION`; frozen account → 422 `ACCOUNT_NOT_ACTIVE`; 9 invalid bodies → 400; nothing posted on any refusal | `FundingApiSpec` | integration | VERIFIED (role check mutation-checked) |
@@ -125,5 +135,17 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | Requirement | Spec | Level | Status |
 |---|---|---|---|
 | Hikari's 1 s acquire timeout (pool exhausted) returns 503 `DEPENDENCY_UNAVAILABLE` with `Retry-After: 1`, not a generic 500; the waiting transfer then posts once and a duplicate replays it | `PoolExhaustionApiSpec` | integration | VERIFIED |
+
+## Runtime database role (ADR 0011)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| `DB_USER` defaults to `payments_app`; migration credentials fall back to it and can be set separately; both passwords are redacted; `ALLOW_PRIVILEGED_DB_USER` is true only for the word `true` | `AppConfigSpec` | unit | VERIFIED |
+| As `payments_app`, `UPDATE postings`, `DELETE FROM journal_entries`, `TRUNCATE postings`, `ALTER TABLE postings DISABLE TRIGGER`, `UPDATE accounts.allow_negative`, `UPDATE payments.amount_minor`, `INSERT INTO callers` and `SELECT flyway_schema_history` fail with SQLSTATE 42501 | `RuntimeRoleSpec` | integration | VERIFIED |
+| As `payments_app`, a funding, a transfer, a reversal and an account opening succeed through the API; `InvariantChecker` reports nothing afterwards | `RuntimeRoleSpec` | integration | VERIFIED |
+| `serve` refuses the table owner and accepts `payments_app`; `ALLOW_PRIVILEGED_DB_USER=true` lets the owner start | `RuntimeRoleSpec` | integration | VERIFIED |
+| The privilege check gates database traffic: pending while PostgreSQL is down, opens once it passes, stays closed once it refuses | `RuntimeDbUserGateSpec` | unit | VERIFIED |
+| Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
+| A non-superuser login that serves before migrating stays pending while `journal_entries` is missing, and is refused once its own migration makes it the owner | `RuntimeRoleSpec` | integration | VERIFIED (local PostgreSQL 16) |
 
 Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.
