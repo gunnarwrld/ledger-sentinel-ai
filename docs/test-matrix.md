@@ -59,7 +59,8 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | T9: no API key in any log line, with our loggers at TRACE (requests and `create-caller`) | `AuthApiSpec`, `CreateCallerCommandSpec` | integration | VERIFIED |
 | T8: the owner reads balance and status in the contract's shape; another customer, an operator, the SYSTEM account and a non-UUID id all get the same 404 body as an unknown id, on both account routes | `AccountApiSpec` | integration | VERIFIED (mutation-checked) |
 | Statement: newest first, signed per account, with kinds and entry ids; empty statement; a page walk has no duplicates or gaps; pages stay stable while postings arrive (keyset, not offset); default limit 50; limits 1 and 200 accepted; 13 invalid limit/cursor queries → 400 naming every bad field | `AccountApiSpec` | integration | VERIFIED (page boundary mutation-checked) |
-| T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
+| T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id; a `StackOverflowError` inside a route → the same generic 500, with no stack text in the body and the stack in the log under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
+| T16: POST `Content-Length` above 16 KiB → 413 `CONTENT_TOO_LARGE`, `Connection: close`, nothing stored; a chunked POST → 411 `LENGTH_REQUIRED`; a body of exactly 16 KiB is parsed (400, not 413) | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | `create-caller`: the key is printed once and works; only its SHA-256 hash is stored; taken and malformed names are refused with nothing stored; `Created.toString()` redacts the key | `CreateCallerCommandSpec` | integration | VERIFIED |
 | The response validator itself rejects missing, undeclared, mistyped and out-of-enum values | `ContractSchemasSpec` | integration | VERIFIED |
 
@@ -72,6 +73,15 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | Strict JSON bodies: amounts only as JSON integers in range (11 rejected forms); exact currency codes; canonical UUIDs; unknown fields rejected; duplicate fields, trailing data and non-objects rejected; all problems reported at once | `RequestBodySpec` | unit | VERIFIED |
 | Transactions: 2 s `lock_timeout`; 40P01, 40001 and 55P03 retried with the failed attempt rolled back; 3 attempts then `ContentionException`; backoff 10 ms then 20 ms ± 50 %; other errors not retried; a real deadlock is retried and both sides finish | `TxRunnerSpec` | integration | VERIFIED |
 | I11: same key and payload → byte-identical replay with `Idempotent-Replayed: true`, money moved once; rewritten payloads (field order, whitespace, UUID case) still replay; different payload → 422 and the original stays replayable; keys are per caller; validation errors and refusals aren't stored; missing key → `IDEMPOTENCY_KEY_MISSING`, malformed → `VALIDATION_FAILED` | `IdempotencyApiSpec` | integration | VERIFIED (mutation-checked) |
+| I11 after expiry: a purged funding, transfer or account-opening key returns `409 IDEMPOTENCY_KEY_EXPIRED` (Location for transfers and accounts; journal entry id in the detail for fundings) and nothing moves again; 20 concurrent retries of an expired funding key all get 409 and one FUNDING entry | `IdempotencyApiSpec` | integration | VERIFIED |
+| `purge-idempotency` deletes only expired snapshots, in batches, and a second run deletes nothing; `fundings` rejects UPDATE/DELETE/TRUNCATE with 42501; V8 backfills fundings and opening keys from snapshots still present at V6 | `IdempotencyPurgeSpec` | integration | VERIFIED |
+| I11: a FUNDING entry with no `fundings` row is reported | `InvariantCheckerSpec` | integration | VERIFIED |
+| A duplicate whose snapshot is purged between its conflicting claim and its read claims again and gets `409 IDEMPOTENCY_KEY_EXPIRED`, not 500; one FUNDING entry | `IdempotencyApiSpec` | integration | IMPLEMENTED (runs in CI) |
+| Purge refuses until `enable-idempotency-purge`; on a V8 database, enabling and each purge batch rebuild the `fundings` row of a funding a V7 server (its own SQL, as `payments_app`) recorded only as a snapshot; after upgrading to the latest version its retry is refused and every invariant holds; disabling stops purge again; `payments_app` can neither enable nor purge (42501) | `IdempotencyPurgeSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| A server at V7, replayed with the exact SQL it sends, cannot fund twice or open a second account with a key whose snapshot was purged: V8's deferred `idempotency_key_not_expired` check refuses the commit (23505), the money and the account exist once | `IdempotencyPurgeSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| `disable-idempotency-purge` between two batches stops the run (nothing deleted after it returns); issued during a batch it waits on the gate row until that batch commits, and no further batch runs | `IdempotencyPurgeSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| After purge, one operator's reversal key still cannot reverse a second transfer: purge keeps reversal snapshots, so the API (and a V7 writer's claim, as `payments_app`) gets the stored fingerprint and refuses (422); B's entries, balances, status and events are unchanged before and after purge; an independent key still reverses B | `ReversalApiSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| `purge-idempotency` deletes an expired snapshot with the production roles (runtime `payments_app`, purge as the migration user) | `MaintenanceCommandsSpec` | integration | IMPLEMENTED (runs in CI) |
 | I11 under concurrency: 20 simultaneous duplicates → one funding, identical responses, 19 replays; a mid-flight duplicate replays the committed response, takes over after a rollback, or gets 409 with `Retry-After: 1` after `lock_timeout` | `IdempotencyApiSpec` | integration | VERIFIED (mutation-checked) |
 | `POST /v1/accounts`: a customer opens an ACTIVE, zero-balance EUR account only they can read; operators get 403; 7 invalid bodies (including `ownerId` and `balanceMinor`) → 400 and nothing created | `AccountCreationApiSpec` | integration | VERIFIED |
 | `POST /v1/admin/fundings` (T18): one FUNDING entry the owner sees; customers get 403; unknown account → 404; SYSTEM account → 422 `INVALID_ACCOUNT_COMBINATION`; frozen account → 422 `ACCOUNT_NOT_ACTIVE`; 9 invalid bodies → 400; nothing posted on any refusal | `FundingApiSpec` | integration | VERIFIED (role check mutation-checked) |
@@ -126,4 +136,63 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 |---|---|---|---|
 | Hikari's 1 s acquire timeout (pool exhausted) returns 503 `DEPENDENCY_UNAVAILABLE` with `Retry-After: 1`, not a generic 500; the waiting transfer then posts once and a duplicate replays it | `PoolExhaustionApiSpec` | integration | VERIFIED |
 
-Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.
+## Runtime database role (ADR 0011)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| `DB_USER` defaults to `payments_app`; migration credentials fall back to it and can be set separately; both passwords are redacted; `ALLOW_PRIVILEGED_DB_USER` is true only for the word `true` | `AppConfigSpec` | unit | VERIFIED |
+| As `payments_app`, `UPDATE postings`, `DELETE FROM journal_entries`, `TRUNCATE postings`, `ALTER TABLE postings DISABLE TRIGGER`, `UPDATE accounts.allow_negative`, `UPDATE payments.amount_minor`, `INSERT INTO callers` and `SELECT flyway_schema_history` fail with SQLSTATE 42501 | `RuntimeRoleSpec` | integration | VERIFIED |
+| As `payments_app`, a funding, a transfer, a reversal and an account opening succeed through the API; `InvariantChecker` reports nothing afterwards | `RuntimeRoleSpec` | integration | VERIFIED |
+| `serve` refuses the table owner and accepts `payments_app`; `ALLOW_PRIVILEGED_DB_USER=true` lets the owner start | `RuntimeRoleSpec` | integration | VERIFIED |
+| The privilege check gates database traffic: pending while PostgreSQL is down, opens once it passes, stays closed once it refuses | `RuntimeDbUserGateSpec` | unit | VERIFIED |
+| Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
+| A non-superuser login that serves before migrating stays pending while `journal_entries` is missing, and is refused once its own migration makes it the owner | `RuntimeRoleSpec` | integration | VERIFIED (local PostgreSQL 16) |
+
+## Phase 3 (implemented)
+
+Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is end-to-end exactly-once.
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| D10: in-process queue behind `OutboxTransport` (ADR 0012) | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
+| Backoff: `2^attempts` seconds, cap 5 minutes, ±20% jitter | `OutboxBackoffSpec` | unit | VERIFIED |
+| SKIP LOCKED batch, exponential backoff, DEAD after 8 attempts; backlog, age and dead count logged | `OutboxRelaySpec` | integration | VERIFIED |
+| Consumer: `processed_events` with `ON CONFLICT DO NOTHING` in the same transaction as `consumer_effects`; redelivery does not repeat the effect | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
+| I12: a POSTED payment whose entry moved a different amount is reported; a matching payment is not | `InvariantCheckerSpec` | integration | VERIFIED |
+| C1–C5 in-process, and the same points under `kill -9` (`scripts/outbox-crash.sh`); after recovery every committed payment has ≥ 1 delivery and exactly one effect | `OutboxCrashSpec` | integration | VERIFIED |
+| C6 under `kill -9`: an event marked PUBLISHED but never polled is redelivered once after restart, by the recovery and by a restarted `OutboxWorker` | `OutboxCrashSpec` | integration | IMPLEMENTED (runs in CI) |
+| `serve`'s worker (`App.start` with the outbox on, as `payments_app`) publishes and applies a posted transfer's event once | `OutboxDeliveryApiSpec` | integration | VERIFIED (local PostgreSQL 16; waits for the effect and PUBLISHED together) |
+| A full in-process queue leaves the rest of the batch `PENDING` with no attempt counted; after five failed consumptions the live worker holds no lease and nothing queued, and recovery applies the event once | `OutboxRelaySpec`, `InProcessOutboxQueueSpec` | integration, unit | VERIFIED (local PostgreSQL 16) |
+| `OUTBOX_RELAY_ENABLED` is on unless it is the word `false` | `AppConfigSpec` | unit | VERIFIED |
+
+## Phase 4 (implemented)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| Ruleset v1: amount ≥ review threshold → REVIEW; amount ≥ hard cap → DECLINE (both reasons kept); attempts fire only above N; daily sum fires only above the limit; first payment to a new destination fires only above X; Redis-down reviews and a decline still wins | `FraudRulesSpec` | unit | VERIFIED |
+| I14: Lua window excludes `now−w` and includes `now−w+1ms` (attempts and 24 h sum), injected clock; same key counts once; 32 concurrent attempts count as 32 | `RedisVelocitySpec` | integration | VERIFIED |
+| REVIEW_REQUIRED and RISK_DECLINED store the ruleset, outcome and reason codes and write no journal entry; a sub-threshold amount still posts | `FraudApiSpec` | integration | VERIFIED |
+| Operator review: approve posts once and replays; decline writes no entry; approve with insufficient funds stores DECLINED(INSUFFICIENT_FUNDS) and no entry; customers get 403; unknown id 404 with a control; a POSTED transfer gets 409 | `FraudApiSpec` | integration | VERIFIED |
+| Logs contain `ruleset`, `outcome` and reason codes, and not the reference, the idempotency key or the word balance | `FraudApiSpec` | integration | VERIFIED |
+| Upgrade: V10 on a V9 database with payments marks them `UNSCREENED` (ruleset `none`, no reasons); an old POSTED payment reverses through the API as `payments_app` with an `UNSCREENED` event; a new transfer stores a real decision; an `UNSCREENED` insert is refused (23514) | `FraudUpgradeSpec` | integration | IMPLEMENTED (runs in CI) |
+| Both review decisions run as `payments_app` (V10 grants `decline_reason` and `journal_entry_id`) | `FraudApiSpec` | integration | IMPLEMENTED (runs in CI) |
+| Upgrade: a V9 `REVIEW_REQUIRED` payment stays held and `UNSCREENED` (no invented evidence); as `payments_app` an operator approves one (posts) and declines another (`RISK_DECLINED`); events say `UNSCREENED`; invariants clean | `FraudUpgradeSpec` | integration | VERIFIED (local PostgreSQL 16.16) |
+| Upgrade: a V9 `REVIEW_REQUIRED` payment whose caller does not own the source (bob's funded account, alice as caller) cannot be approved: 422 `INVALID_ACCOUNT_COMBINATION`, still held, no entry, no event, balances unchanged; declining it works and moves nothing | `FraudUpgradeSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| After purge, one operator's review key still cannot approve a second held transfer: purge keeps review snapshots, so the API (and a V7 writer's claim, as `payments_app`) gets the stored fingerprint and refuses (422); B stays held with no entry, its events and balances unchanged before and after purge; an independent key approves B | `FraudApiSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| `check-invariants` prints nothing and exits 0 on a clean ledger; prints each violation (I11 for an entry written outside the API) and exits 1 otherwise | `MaintenanceCommandsSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| D5: stopping Redis routes the next transfer to REVIEW (`VELOCITY_UNAVAILABLE`), moves no money, and `/health/ready` stays 200 with `redis: DOWN` | `FraudOutageSpec` | integration | VERIFIED |
+
+## Journal actor attribution (issue #19)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| An entry names the caller who posted it; a missing actor is rejected | `JournalEntryRequestSpec` | unit | VERIFIED |
+| Funding, transfer and reversal entries store the authenticated caller; attribution survives deleting the idempotency row | `FundingApiSpec`, `TransferApiSpec`, `ReversalApiSpec` | integration | VERIFIED |
+| `LedgerService.post` refuses a null actor before any write; a posted funding records its actor | `LedgerServiceSpec` | integration | VERIFIED |
+| New journal rows without `actor_id` are rejected by the database | `LedgerGuardsSpec` | integration | VERIFIED |
+| `InvariantChecker` reports an entry without an actor that V11 did not record (I9b) | `InvariantCheckerSpec` | integration | VERIFIED |
+| V11 back-fills TRANSFER from `payments.caller_id` and REVERSAL from `payments.reversed_by`; old FUNDING rows stay NULL; append-only triggers stay enabled. The V6 data also passes V7–V10 (populated upgrade across the stack): V8 rebuilds the API funding's `fundings` row from its snapshot, and the whole `InvariantChecker` list is clean, including I11 for a pre-V8 funding with no snapshot | `JournalActorMigrationSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| A funding posted between V7 and V11 (no actor column yet) is not reported by I9b after the upgrade (fails with a V7 cutoff) | `JournalActorMigrationSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| I11 and I9b exempt only the ids V8 (`fundings_without_key`) and V11 (`journal_entries_without_actor`) recorded: a matched legacy funding whose row is lost (before V11 with its snapshot purged, or after V11) is reported while the unkeyed one stays exempt; an entry backdated to 2000 is reported (FUNDING without its row; no actor after the constraint is dropped, also reported as a missing constraint); the answer is the same in session zones UTC−12 and UTC+14 and without the V8/V11 history rows; missing evidence tables are reported and exempt nothing; a V7 writer's funding on V8 (purge never enabled) gets its row from V11 and every invariant holds. All six fail on the round-2 date cutoffs | `UpgradeEvidenceSpec` | integration | VERIFIED (local PostgreSQL 16) |
+
+Phases 5 and 6 are listed in DESIGN §12 and get rows here when each phase starts.

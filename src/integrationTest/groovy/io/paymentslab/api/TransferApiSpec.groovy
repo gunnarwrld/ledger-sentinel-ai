@@ -87,6 +87,9 @@ class TransferApiSpec extends Specification {
         and: "the transfer reads back identically, and one event waits in the outbox"
         json(api.get("/v1/transfers/$posted.id", alice.bearer)) == posted
         outboxEventTypes(posted.id) == ["transfer.posted"]
+
+        and: "the journal entry names the customer who posted it"
+        actorOf(sourceLine.journalEntryId) == alice.id
     }
 
     def "insufficient funds: 201 DECLINED(INSUFFICIENT_FUNDS), stored, with no entry and no money moved"() {
@@ -306,11 +309,15 @@ class TransferApiSpec extends Specification {
     }
 
     private void fund(UUID account, long amount) {
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, account, TransferAmount.of(amount, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, account, TransferAmount.of(amount, EUR)) }
     }
 
     private long balance(UUID account) {
         LedgerFixtures.balance(db.dsl, account)
+    }
+
+    private UUID actorOf(Object journalEntryId) {
+        db.dsl.fetchValue("SELECT actor_id FROM journal_entries WHERE id = ?::uuid", journalEntryId.toString()) as UUID
     }
 
     private Map counts() {

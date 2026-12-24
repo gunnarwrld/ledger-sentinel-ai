@@ -3,6 +3,7 @@ package io.paymentslab.ledger
 import static io.paymentslab.db.Tables.JOURNAL_ENTRIES
 import static io.paymentslab.db.Tables.POSTINGS
 import static io.paymentslab.support.LedgerFixtures.balance
+import static io.paymentslab.support.LedgerFixtures.caller
 import static io.paymentslab.support.LedgerFixtures.customerAccount
 
 import io.paymentslab.money.Money
@@ -21,6 +22,7 @@ class LedgerServiceSpec extends Specification {
     LedgerService ledger = new LedgerService()
     FundingService funding = new FundingService(ledger)
     InvariantChecker invariants = new InvariantChecker()
+    UUID actor = caller(db.dsl)
 
     def cleanup() {
         db.close()
@@ -31,21 +33,39 @@ class LedgerServiceSpec extends Specification {
         def alice = customerAccount(db.dsl)
 
         when:
-        def posted = db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(100_00, EUR)) }
+        def posted = db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
 
         then:
         balance(db.dsl, alice) == 100_00
         balance(db.dsl, SystemAccounts.FUNDING) == -100_00
         postingsOf(posted.entryId()) == [(SystemAccounts.FUNDING): -100_00L, (alice): 100_00L]
         entryKind(posted.entryId()) == "FUNDING"
+        actorOf(posted.entryId()) == actor
         invariants.check(db.dsl) == []
+    }
+
+    def "posting with no actor is refused before anything is written"() {
+        given:
+        def alice = customerAccount(db.dsl)
+        def bob = customerAccount(db.dsl)
+
+        when:
+        db.inTransaction { tx ->
+            ledger.post(tx, new JournalEntryRequest(EntryKind.TRANSFER, EUR, null, [
+                    new Posting(alice, Money.of(-1_00, EUR)),
+                    new Posting(bob, Money.of(1_00, EUR))], null))
+        }
+
+        then:
+        thrown(InvalidEntryException)
+        db.dsl.fetchCount(JOURNAL_ENTRIES) == 0
     }
 
     def "posts a transfer between two customer accounts"() {
         given:
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
 
         when:
         def posted = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 25_00)) }
@@ -61,7 +81,7 @@ class LedgerServiceSpec extends Specification {
         given:
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(10_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(10_00, EUR)) }
         InsufficientFundsException refused = null
         int entriesBefore = 0
         int entriesAfter = 0
@@ -106,7 +126,7 @@ class LedgerServiceSpec extends Specification {
         given:
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(10_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(10_00, EUR)) }
         db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", bob)
 
         when:
@@ -121,7 +141,14 @@ class LedgerServiceSpec extends Specification {
     def "a balance overflow is refused instead of wrapping"() {
         given: "an account funded to just below the largest long"
         def alice = customerAccount(db.dsl)
-        db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.FUNDING, SystemAccounts.FUNDING, alice, Long.MAX_VALUE - 5)) }
+        def posted = db.inTransaction { tx ->
+            ledger.post(tx, entry(EntryKind.FUNDING, SystemAccounts.FUNDING, alice, Long.MAX_VALUE - 5))
+        }
+        db.dsl.execute("""
+                INSERT INTO fundings (journal_entry_id, operator_id, idempotency_key, account_id, amount_minor)
+                SELECT ?::uuid, owner_id, ?, id, ?
+                FROM accounts WHERE id = ?::uuid""",
+                posted.entryId(), "overflow-${posted.entryId()}".toString(), Long.MAX_VALUE - 5, alice)
 
         when:
         db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.FUNDING, SystemAccounts.FUNDING, alice, 10)) }
@@ -137,7 +164,7 @@ class LedgerServiceSpec extends Specification {
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
         [alice, bob].each { account ->
-            db.inTransaction { tx -> funding.fund(tx, account, TransferAmount.of(1_000_00, EUR)) }
+            db.inTransaction { tx -> funding.fund(tx, actor, account, TransferAmount.of(1_000_00, EUR)) }
         }
 
         when: "four threads, two per direction, each post 200 one-cent transfers, released together"
@@ -156,11 +183,11 @@ class LedgerServiceSpec extends Specification {
         given:
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 40_00)) }
 
         when:
-        def reversal = db.inTransaction { tx -> ledger.reverse(tx, original.entryId()) }
+        def reversal = db.inTransaction { tx -> ledger.reverse(tx, original.entryId(), actor) }
 
         then:
         entryKind(reversal.entryId()) == "REVERSAL"
@@ -176,12 +203,12 @@ class LedgerServiceSpec extends Specification {
         given:
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 40_00)) }
         db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", bob)
 
         when:
-        db.inTransaction { tx -> ledger.reverse(tx, original.entryId()) }
+        db.inTransaction { tx -> ledger.reverse(tx, original.entryId(), actor) }
 
         then:
         balance(db.dsl, alice) == 100_00
@@ -193,13 +220,13 @@ class LedgerServiceSpec extends Specification {
         given:
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 40_00)) }
         db.dsl.execute("UPDATE accounts SET status = 'CLOSED' WHERE id = ?::uuid", bob)
         def entriesBefore = db.dsl.fetchCount(JOURNAL_ENTRIES)
 
         when:
-        db.inTransaction { tx -> ledger.reverse(tx, original.entryId()) }
+        db.inTransaction { tx -> ledger.reverse(tx, original.entryId(), actor) }
 
         then:
         def e = thrown(AccountNotActiveException)
@@ -213,7 +240,7 @@ class LedgerServiceSpec extends Specification {
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
         def carol = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 40_00)) }
         db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, bob, carol, 30_00)) }
         InsufficientFundsException refused = null
@@ -225,7 +252,7 @@ class LedgerServiceSpec extends Specification {
         db.inTransaction { tx ->
             entriesBefore = tx.fetchCount(JOURNAL_ENTRIES)
             try {
-                ledger.reverse(tx, original.entryId())
+                ledger.reverse(tx, original.entryId(), actor)
             } catch (InsufficientFundsException e) {
                 refused = e
             }
@@ -244,19 +271,19 @@ class LedgerServiceSpec extends Specification {
         given:
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
-        db.inTransaction { tx -> funding.fund(tx, alice, TransferAmount.of(100_00, EUR)) }
+        db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 40_00)) }
-        def reversal = db.inTransaction { tx -> ledger.reverse(tx, original.entryId()) }
+        def reversal = db.inTransaction { tx -> ledger.reverse(tx, original.entryId(), actor) }
 
         when:
-        db.inTransaction { tx -> ledger.reverse(tx, original.entryId()) }
+        db.inTransaction { tx -> ledger.reverse(tx, original.entryId(), actor) }
 
         then:
         def twice = thrown(InvalidEntryException)
         twice.message.contains("already reversed")
 
         when:
-        db.inTransaction { tx -> ledger.reverse(tx, reversal.entryId()) }
+        db.inTransaction { tx -> ledger.reverse(tx, reversal.entryId(), actor) }
 
         then:
         def ofReversal = thrown(InvalidEntryException)
@@ -270,10 +297,10 @@ class LedgerServiceSpec extends Specification {
                 .fetchOne(JOURNAL_ENTRIES.REVERSES_ID)
     }
 
-    private static JournalEntryRequest entry(EntryKind kind, UUID from, UUID to, long minor) {
+    private JournalEntryRequest entry(EntryKind kind, UUID from, UUID to, long minor) {
         new JournalEntryRequest(kind, EUR, null, [
                 new Posting(from, Money.of(-minor, EUR)),
-                new Posting(to, Money.of(minor, EUR))])
+                new Posting(to, Money.of(minor, EUR))], actor)
     }
 
     private Map<UUID, Long> postingsOf(UUID entryId) {
@@ -287,5 +314,11 @@ class LedgerServiceSpec extends Specification {
         db.dsl.select(JOURNAL_ENTRIES.KIND).from(JOURNAL_ENTRIES)
                 .where(JOURNAL_ENTRIES.ID.eq(entryId))
                 .fetchOne(JOURNAL_ENTRIES.KIND)
+    }
+
+    private UUID actorOf(UUID entryId) {
+        db.dsl.select(JOURNAL_ENTRIES.ACTOR_ID).from(JOURNAL_ENTRIES)
+                .where(JOURNAL_ENTRIES.ID.eq(entryId))
+                .fetchOne(JOURNAL_ENTRIES.ACTOR_ID)
     }
 }

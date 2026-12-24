@@ -136,7 +136,7 @@ class TransferConcurrencySpec extends Specification {
 
     private UUID fundedAccount(TestCaller owner, long amount) {
         def account = LedgerFixtures.accountFor(db.dsl, owner.id)
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, account, TransferAmount.of(amount, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, owner.id, account, TransferAmount.of(amount, EUR)) }
         account
     }
 
