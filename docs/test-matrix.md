@@ -59,7 +59,8 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | T9: no API key in any log line, with our loggers at TRACE (requests and `create-caller`) | `AuthApiSpec`, `CreateCallerCommandSpec` | integration | VERIFIED |
 | T8: the owner reads balance and status in the contract's shape; another customer, an operator, the SYSTEM account and a non-UUID id all get the same 404 body as an unknown id, on both account routes | `AccountApiSpec` | integration | VERIFIED (mutation-checked) |
 | Statement: newest first, signed per account, with kinds and entry ids; empty statement; a page walk has no duplicates or gaps; pages stay stable while postings arrive (keyset, not offset); default limit 50; limits 1 and 200 accepted; 13 invalid limit/cursor queries → 400 naming every bad field | `AccountApiSpec` | integration | VERIFIED (page boundary mutation-checked) |
-| T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
+| T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id; a `StackOverflowError` inside a route → the same generic 500, with no stack text in the body and the stack in the log under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
+| T16: POST `Content-Length` above 16 KiB → 413 `CONTENT_TOO_LARGE`, `Connection: close`, nothing stored; a chunked POST → 411 `LENGTH_REQUIRED`; a body of exactly 16 KiB is parsed (400, not 413) | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | `create-caller`: the key is printed once and works; only its SHA-256 hash is stored; taken and malformed names are refused with nothing stored; `Created.toString()` redacts the key | `CreateCallerCommandSpec` | integration | VERIFIED |
 | The response validator itself rejects missing, undeclared, mistyped and out-of-enum values | `ContractSchemasSpec` | integration | VERIFIED |
 
@@ -125,5 +126,17 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | Requirement | Spec | Level | Status |
 |---|---|---|---|
 | Hikari's 1 s acquire timeout (pool exhausted) returns 503 `DEPENDENCY_UNAVAILABLE` with `Retry-After: 1`, not a generic 500; the waiting transfer then posts once and a duplicate replays it | `PoolExhaustionApiSpec` | integration | VERIFIED |
+
+## Runtime database role (ADR 0011)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| `DB_USER` defaults to `payments_app`; migration credentials fall back to it and can be set separately; both passwords are redacted; `ALLOW_PRIVILEGED_DB_USER` is true only for the word `true` | `AppConfigSpec` | unit | VERIFIED |
+| As `payments_app`, `UPDATE postings`, `DELETE FROM journal_entries`, `TRUNCATE postings`, `ALTER TABLE postings DISABLE TRIGGER`, `UPDATE accounts.allow_negative`, `UPDATE payments.amount_minor`, `INSERT INTO callers` and `SELECT flyway_schema_history` fail with SQLSTATE 42501 | `RuntimeRoleSpec` | integration | VERIFIED |
+| As `payments_app`, a funding, a transfer, a reversal and an account opening succeed through the API; `InvariantChecker` reports nothing afterwards | `RuntimeRoleSpec` | integration | VERIFIED |
+| `serve` refuses the table owner and accepts `payments_app`; `ALLOW_PRIVILEGED_DB_USER=true` lets the owner start | `RuntimeRoleSpec` | integration | VERIFIED |
+| The privilege check gates database traffic: pending while PostgreSQL is down, opens once it passes, stays closed once it refuses | `RuntimeDbUserGateSpec` | unit | VERIFIED |
+| Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
+| A non-superuser login that serves before migrating stays pending while `journal_entries` is missing, and is refused once its own migration makes it the owner | `RuntimeRoleSpec` | integration | VERIFIED (local PostgreSQL 16) |
 
 Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.

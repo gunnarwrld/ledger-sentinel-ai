@@ -41,7 +41,7 @@ public final class Main {
 
     private static void migrate(AppConfig config) {
         // Not through the app's pool: Flyway needs two connections at once, and DB_POOL_SIZE may be 1.
-        Flyway flyway = Migrations.flyway(config.dbUrl(), config.dbUser(), config.dbPassword());
+        Flyway flyway = Migrations.flyway(config.dbUrl(), config.dbMigrationUser(), config.dbMigrationPassword());
         MigrateResult result = flyway.migrate();
         // result.targetSchemaVersion is null when nothing was applied, so ask Flyway directly.
         MigrationInfo current = flyway.info().current();
@@ -59,7 +59,7 @@ public final class Main {
             return 2;
         }
         // One insert needs one connection, not a pool.
-        try (CloseableDSLContext db = DSL.using(config.dbUrl(), config.dbUser(), config.dbPassword())) {
+        try (CloseableDSLContext db = DSL.using(config.dbUrl(), config.dbMigrationUser(), config.dbMigrationPassword())) {
             return CreateCallerCommand.run(db, options, System.out, System.err);
         }
     }

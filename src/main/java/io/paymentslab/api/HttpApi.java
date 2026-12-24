@@ -28,6 +28,7 @@ import io.paymentslab.payments.TransferService;
 import io.paymentslab.platform.ContentionException;
 import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.HealthService;
+import io.paymentslab.platform.RuntimeDbUserGate;
 import io.paymentslab.platform.TxRunner;
 import java.io.UncheckedIOException;
 import java.sql.SQLTransientConnectionException;
@@ -48,8 +49,10 @@ import java.util.regex.Pattern;
 import org.jooq.DSLContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import spark.Filter;
 import spark.Request;
 import spark.Response;
+import spark.Route;
 import spark.Service;
 import spark.route.HttpMethod;
 
@@ -63,6 +66,8 @@ public final class HttpApi {
     private static final String CALLER = "caller";
     private static final int DEFAULT_LIMIT = 50;
     private static final int MAX_LIMIT = 200;
+    /** Largest body a POST may declare. The check reads Content-Length only, so the body is never buffered. */
+    static final long MAX_BODY_BYTES = 16 * 1024;
     /** Spark keeps filters in its route table; they aren't operations. */
     private static final Set<HttpMethod> FILTERS = EnumSet.of(HttpMethod.before, HttpMethod.after, HttpMethod.afterafter);
 
@@ -83,6 +88,7 @@ public final class HttpApi {
     private final int requestedPort;
     private final HealthService health;
     private final DSLContext db;
+    private final RuntimeDbUserGate dbUser;
     private final Callers callers = new Callers();
     private final AccountQueries accounts = new AccountQueries();
     private final AccountOpening accountOpening = new AccountOpening();
@@ -97,7 +103,13 @@ public final class HttpApi {
     }
 
     public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults) {
+        this(bindAddress, port, health, db, faults, RuntimeDbUserGate.OPEN);
+    }
+
+    public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults,
+            RuntimeDbUserGate dbUser) {
         this.bindAddress = bindAddress;
+        this.dbUser = dbUser;
         this.requestedPort = port;
         this.health = health;
         this.db = db;
@@ -112,11 +124,11 @@ public final class HttpApi {
 
     /** Registers routes and blocks until the server is listening or has failed to start. */
     public void start() {
-        http.get("/health/live", (request, response) -> {
+        http.get("/health/live", guarded((request, response) -> {
             response.type(JSON);
             return json.writeValueAsString(Map.of("status", "UP"));
-        });
-        http.get("/health/ready", (request, response) -> {
+        }));
+        http.get("/health/ready", guarded((request, response) -> {
             HealthService.Readiness readiness = health.readiness();
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", readiness.ready() ? "UP" : "DOWN");
@@ -124,18 +136,30 @@ public final class HttpApi {
             response.status(readiness.ready() ? 200 : 503);
             response.type(JSON);
             return json.writeValueAsString(body);
-        });
+        }));
 
         // Runs before Spark looks for a matching route, so it covers every /v1 route, including
         // ones added later, and unauthenticated callers can't map the API by probing paths.
-        http.before("/v1/*", (request, response) -> request.attribute(CALLER, authenticate(request)));
-        http.post("/v1/accounts", this::openAccount);
-        http.get("/v1/accounts/:accountId", this::getAccount);
-        http.get("/v1/accounts/:accountId/entries", this::listEntries);
-        http.post("/v1/admin/fundings", this::fundAccount);
-        http.post("/v1/transfers", this::createTransfer);
-        http.get("/v1/transfers/:transferId", this::getTransfer);
-        http.post("/v1/transfers/:transferId/reversal", this::reverseTransfer);
+        // The size check is first and looks only at Content-Length, so an oversized or chunked
+        // body is never buffered (threat T16) and a refusal reveals no route.
+        http.before("/v1/*", guarded((Filter) this::rejectOversizedBody));
+        // No /v1 request touches the database (authentication included) until the runtime user
+        // has passed the privilege check (ADR 0011).
+        http.before("/v1/*", guarded((Filter) (request, response) -> {
+            if (!dbUser.isOpen()) {
+                throw ApiException.dependencyUnavailable();
+            }
+        }));
+        http.before("/v1/*", guarded((Filter) (request, response) -> {
+            request.attribute(CALLER, authenticate(request));
+        }));
+        http.post("/v1/accounts", guarded((Route) this::openAccount));
+        http.get("/v1/accounts/:accountId", guarded((Route) this::getAccount));
+        http.get("/v1/accounts/:accountId/entries", guarded((Route) this::listEntries));
+        http.post("/v1/admin/fundings", guarded((Route) this::fundAccount));
+        http.post("/v1/transfers", guarded((Route) this::createTransfer));
+        http.get("/v1/transfers/:transferId", guarded((Route) this::getTransfer));
+        http.post("/v1/transfers/:transferId/reversal", guarded((Route) this::reverseTransfer));
 
         http.notFound((request, response) -> {
             response.type(PROBLEM_JSON);
@@ -196,6 +220,48 @@ public final class HttpApi {
     public void stop() {
         http.stop();
         http.awaitStop();
+    }
+
+    /**
+     * Spark's matcher catches {@code Exception}, not {@code Throwable}, so an {@code Error} would
+     * reach Jetty's HTML error page, which can include a stack trace (threat T10).
+     * {@code StackOverflowError}, {@code LinkageError} and {@code AssertionError} are failures of
+     * this request and become the generic 500. {@code OutOfMemoryError} and every other
+     * {@code VirtualMachineError} are not caught: wrapping them can hide a JVM that can no longer
+     * build a response.
+     */
+    private static Route guarded(Route route) {
+        return (request, response) -> {
+            try {
+                return route.handle(request, response);
+            } catch (StackOverflowError | LinkageError | AssertionError e) {
+                throw new IllegalStateException("error in handler", e);
+            }
+        };
+    }
+
+    private static Filter guarded(Filter filter) {
+        return (request, response) -> {
+            try {
+                filter.handle(request, response);
+            } catch (StackOverflowError | LinkageError | AssertionError e) {
+                throw new IllegalStateException("error in handler", e);
+            }
+        };
+    }
+
+    /** POST only. A missing length is chunked or unbounded; a larger one is refused unread. */
+    private void rejectOversizedBody(Request request, Response response) {
+        if (!"POST".equals(request.requestMethod())) {
+            return;
+        }
+        long length = request.raw().getContentLengthLong();
+        if (length < 0) {
+            throw ApiException.lengthRequired();
+        }
+        if (length > MAX_BODY_BYTES) {
+            throw ApiException.contentTooLarge();
+        }
     }
 
     private Caller authenticate(Request request) {
@@ -494,6 +560,10 @@ public final class HttpApi {
         }
         if (e.retryAfterSeconds() != null) {
             response.header("Retry-After", e.retryAfterSeconds().toString());
+        }
+        if (e.status() == 413) {
+            // The body was not read. Closing stops Jetty from draining it (RFC 9110 §15.5.14).
+            response.header("Connection", "close");
         }
         response.body(write(e.problem(correlationId)));
     }

@@ -93,6 +93,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "411": { $ref: "#/components/responses/LengthRequired" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
         "422": { $ref: "#/components/responses/Unprocessable" }
 
   /v1/accounts/{accountId}:
@@ -170,6 +172,8 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "411": { $ref: "#/components/responses/LengthRequired" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
@@ -207,6 +211,8 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "411": { $ref: "#/components/responses/LengthRequired" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
@@ -251,6 +257,8 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "411": { $ref: "#/components/responses/LengthRequired" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
         "422": { $ref: "#/components/responses/Unprocessable" }
 
   /v1/admin/reviews/{transferId}:
@@ -395,6 +403,24 @@ components:
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
+    LengthRequired:
+      description: >
+        LENGTH_REQUIRED. A POST without Content-Length (for example chunked transfer encoding) is
+        refused before the body is read. Nothing is stored.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    ContentTooLarge:
+      description: >
+        CONTENT_TOO_LARGE. Content-Length is above 16384 bytes. The body is not read, and the
+        response sends `Connection: close` so it is not drained. Nothing is stored.
+      headers:
+        Connection:
+          description: Always `close`.
+          schema: { type: string, const: close }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
 
   schemas:
     Liveness:
@@ -534,6 +560,8 @@ components:
           type: string
           enum:
             - VALIDATION_FAILED
+            - LENGTH_REQUIRED
+            - CONTENT_TOO_LARGE
             - IDEMPOTENCY_KEY_MISSING
             - UNAUTHENTICATED
             - FORBIDDEN
