@@ -135,7 +135,7 @@ are for local use only.
 | `HTTP_PORT` | `8080` | `0` picks a free port |
 | `DB_URL` | `jdbc:postgresql://localhost:55432/payments` | |
 | `DB_USER` / `DB_PASSWORD` | `payments_app` / `payments-app-local-only` | Runtime connection. Never logged |
-| `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD` | same as `DB_USER` / `DB_PASSWORD` | `migrate` and `create-caller`. For Compose, `payments` and the Compose password |
+| `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD` | same as `DB_USER` / `DB_PASSWORD` | `migrate`, `check-invariants` and `create-caller`. For Compose, `payments` and the Compose password |
 | `ALLOW_PRIVILEGED_DB_USER` | `false` | `serve` refuses a superuser or the owner of `journal_entries` unless this is `true` |
 | `DB_POOL_SIZE` | `10` | 1–100 |
 | `REDIS_URL` | `redis://localhost:56379` | |
@@ -151,26 +151,27 @@ ever started.
 
 The database (the one `DB_URL` names, `payments` below) is locked from step 2 until step 7 or 8:
 nobody can connect to it, so nothing can be written to it. `migrate` and `check-invariants` run on a
-copy, and a rollback opens the locked database again instead of restoring a backup over it. You need
-a superuser, or the owner of the database with `CREATEDB`, and free disk for one more copy of the
-database. Run the SQL below in `psql` connected to another database on the same server (`postgres`),
-never to `payments` itself.
+copy, and a rollback opens the locked database again instead of restoring a backup over it. Every
+SQL step below runs as a superuser (in Compose, `payments`), in `psql` connected to another database
+on the same server (`postgres`), never to `payments` itself. You also need free disk for one more
+copy of the database.
 
 1. **Stop every writer.** Every `serve` process (it also runs the outbox worker), every scheduled
    `purge-idempotency`, and nobody running `create-caller`. Taking a server out of the load balancer
    is not enough; step 2 makes sure.
 2. **Lock the database.** `ALTER DATABASE payments ALLOW_CONNECTIONS false;` then end the sessions
-   still open: `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'payments';`
+   still open:
+   `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'payments' AND backend_type = 'client backend';`
    The lock holds when these two checks pass:
    `SELECT datallowconn FROM pg_database WHERE datname = 'payments';` returns `f`, and
    `SELECT usename, application_name, client_addr FROM pg_stat_activity WHERE datname = 'payments' AND backend_type = 'client backend';`
-   returns no rows (only a superuser can end a superuser's session). From here no role can open a
-   session on `payments`, superusers included. `CONNECTION LIMIT 0` or `REVOKE CONNECT` would not do:
-   neither applies to a superuser, and on `main` the server logs in as the owner of the tables
-   (`payments`, a superuser in Compose). The lock is stored in the catalog, so it stays if your
-   session drops or the server restarts. If you lose your session at any step, connect to `postgres`
-   again, run the two checks, drop the copy if there is one (`DROP DATABASE IF EXISTS
-   payments_upgrade;`) and go on from step 3.
+   returns no rows. From here no role can open a session on `payments`, superusers included.
+   `CONNECTION LIMIT 0` or `REVOKE CONNECT` would not do: neither applies to a superuser, and on
+   `main` the server logs in as the owner of the tables (`payments`, a superuser in Compose). The
+   lock is stored in the catalog, so it stays if your session drops or the server restarts. If you
+   lose your session before step 8, connect to `postgres` again, run the two checks, drop the copy
+   if there is one (`DROP DATABASE IF EXISTS payments_upgrade;`) and go on from step 3. Step 8 says
+   what to do if you lose it between its two renames.
 3. **Copy, then back up the copy.** `CREATE DATABASE payments_upgrade TEMPLATE payments OWNER payments;`
    (name the owner of `payments`; `\l` shows it). If it reports other sessions on `payments`, run the
    two checks again and retry. The copy holds every write acknowledged before the lock; the locked
@@ -178,9 +179,10 @@ never to `payments` itself.
    `pg_dump -Fc -d payments_upgrade`. `CREATE DATABASE` does not copy database-level `GRANT`s or
    `ALTER DATABASE … SET` values; `main` sets none, so apply to the copy any you added yourself.
 4. **Create the runtime role** if the server does not have it yet: `CREATE ROLE payments_app LOGIN
-   PASSWORD '…'` (V7 grants to it; see "Run locally").
-5. **Migrate the copy with this build:**
-   `DB_URL=jdbc:postgresql://…/payments_upgrade DB_MIGRATION_USER=… ./gradlew run --args=migrate`.
+   PASSWORD '…';` (V7 grants to it; see "Run locally").
+5. **Migrate the copy with this build,** as the owner of the tables (in Compose, `payments` and its
+   password):
+   `DB_URL=jdbc:postgresql://…/payments_upgrade DB_MIGRATION_USER=… DB_MIGRATION_PASSWORD=… ./gradlew run --args=migrate`
    It logs the schema version; it must be 11. What it does to existing rows:
    - V8 records each funding and account opening from its snapshot, and lists by id the FUNDING
      entries no snapshot names (written outside the API, never keyed).
@@ -190,18 +192,21 @@ never to `payments` itself.
    - V11 first records any funding or opening that an older server left only in its snapshot, then
      names the actor of old transfers and reversals from the payment row. Old fundings keep no actor
      (their operator stays in `fundings`); V11 lists by id every entry left without one.
-6. **Check the copy:** with the same `DB_URL`, `./gradlew run --args=check-invariants` must print
-   nothing and exit 0. I11 and I9b exempt only the entries V8 and V11 listed, never an entry by its
-   date; if a list is missing they say so and exempt nothing.
+6. **Check the copy** with the same three variables; it must print nothing and exit 0:
+   `DB_URL=jdbc:postgresql://…/payments_upgrade DB_MIGRATION_USER=… DB_MIGRATION_PASSWORD=… ./gradlew run --args=check-invariants`
+   I11 and I9b exempt only the entries V8 and V11 listed, never an entry by its date; if a list is
+   missing they say so and exempt nothing.
 7. **Roll back if step 5 or 6 failed:** `DROP DATABASE payments_upgrade;` then
    `ALTER DATABASE payments ALLOW_CONNECTIONS true;` and start the old build. Nothing is restored and
    nothing is lost: nobody has been able to write to `payments` since step 2. Otherwise go on.
 8. **Switch, then start this build.** Run the two checks of step 2 again; only if they pass,
    `ALTER DATABASE payments RENAME TO payments_before_upgrade;` and then
    `ALTER DATABASE payments_upgrade RENAME TO payments;`. The new `payments` accepts connections; the
-   old one stays locked under its new name. Start this build (`DB_USER=payments_app`, `DB_URL` as
-   before) on one server without traffic; `GET /health/ready` must answer 200. Then start the others
-   and send traffic.
+   old one stays locked under its new name. If you lose your session between the two renames, `\l`
+   lists `payments_before_upgrade` and `payments_upgrade` but no `payments`: connect to `postgres`
+   again and run the second rename; do not drop anything. Start this build (`DB_URL` naming
+   `payments` again, `DB_USER=payments_app` and its password) on one server without traffic;
+   `GET /health/ready` must answer 200. Then start the others and send traffic.
 
 From step 8 on, fix forward only: never go back to `payments_before_upgrade` or the dump (they lack
 every write since) and never start an older build against the database (it cannot post, and the
@@ -210,8 +215,13 @@ need it to compare. The dump is only for losing the server before step 8: `pg_re
 empty database on the new server before any writer starts (nothing is locked there, so it connects
 as usual). Purge stays as it was; enable it only once every server runs this build.
 
-This procedure has not been rehearsed. The one before it (a write fingerprint, then `pg_restore`
-over the database) was rehearsed once on a local PostgreSQL 16 database; `PROGRESS.md` records it.
+Rehearsed on a disposable local PostgreSQL 16 server, as a superuser, with synthetic data written by
+the `main` build plus one FUNDING entry written outside the API (V8 listed it, and step 6 passed):
+the full path from V6 to this build (schema 11), one rollback at step 7 and one session lost between
+the two renames of step 8. The commands were copied from this section; only the `…` placeholders
+were filled in. `PROGRESS.md` records the output. Not rehearsed: a role that is not a superuser,
+other PostgreSQL versions, a database of real size (how long the copy takes and how much disk it
+needs), servers behind a load balancer, and restoring the dump on another server.
 
 ## License
 

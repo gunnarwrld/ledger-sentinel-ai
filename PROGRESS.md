@@ -288,6 +288,35 @@ to V8 (V5 created it).
   clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
   `OpenApiContractSpec` (3) pass.
 
+### 2026-12-24 · Review fixes for #21, round 5: superuser only, and the V11 upgrade rehearsed
+
+Review findings (Medium, README only): the same two as #14 round 5 (the terminate query and
+`CREATE ROLE` for an owner without superuser), and step 6 ran `check-invariants` without
+`DB_MIGRATION_USER` and `DB_MIGRATION_PASSWORD`, so it connected as `payments_app` and failed with
+`permission denied` on `fundings_without_key`, which would have rolled back a healthy upgrade.
+
+- README "Upgrading a database that has data" takes #14's round-5 text: every SQL step as a
+  superuser (decided by the review coordinator, not the owner; listed for the owner), the terminate
+  query filtered to client backends, the whole command with the three variables in steps 5 and 6,
+  the lost session between the two renames, `DB_URL` naming `payments` again in step 8. The V11
+  parts are as in round 4. The variable table lists `check-invariants` for the migration user.
+- **Rehearsed here**, the same way as #14 round 5 (local PostgreSQL 16, superuser `payments`, every
+  command taken from this README section by a script; `./gradlew run` for steps 5 and 6). The
+  synthetic data from `main` also had one FUNDING entry written outside the API (no snapshot).
+  - Pass 1 (rollback): the forgotten superuser session was ended, both checks passed, a superuser
+    could not connect; copy, `pg_dump` of the copy, `payments_app` created, `migrate` on the copy (V7
+    to V11, exit 0), `check-invariants` (exit 0: V8 listed the outside entry in
+    `fundings_without_key`). Step 7 left `payments` at schema 6 with the same counts; `main` served
+    and posted again.
+  - Pass 2 (switch): lock, copy, migrate and check again; the first rename, a new session (`\l` as
+    `psql -l`: `payments_before_upgrade` and `payments_upgrade`; `payments` "does not exist"), the
+    second rename. The new `payments` had the locked database's counts. This build as
+    `payments_app`: readiness 200, a transfer `POSTED`, a funding 201, `check-invariants` exit 0,
+    schema 11; `fundings_without_key` holds the one outside entry, `journal_entries_without_actor`
+    two entries, as many as the old fundings (one through the API, one outside it).
+  - Not rehearsed: a role that is not a superuser, other PostgreSQL versions, a database of real
+    size, servers behind a load balancer, restoring the dump on another server.
+
 ### 2026-12-24 · Review fixes for #21, round 4: the same database lock
 
 Review finding (High): the same restore gap as #14 (no lock between the fingerprint check and
