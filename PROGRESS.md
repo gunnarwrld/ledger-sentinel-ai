@@ -184,6 +184,46 @@ relay committed `PUBLISHED`.
   effect once, 0 leases, 0 queued (round 1: 5 leases). New unit `InProcessOutboxQueueSpec` (2).
   `OutboxCrashSpec` (C1–C6 and the kill -9 restart) and `OutboxDeliveryApiSpec` pass.
 
+### 2026-12-24 · Review fixes for #14, round 5: superuser only, and the upgrade rehearsed
+
+Review findings (Medium, README only): (1) the terminate query in step 2 had no `backend_type`
+filter, so an owner without superuser hit `permission denied` on an autovacuum worker or another
+role's session and the whole query stopped; (2) `CREATE ROLE` in step 4 needs `CREATEROLE`, which an
+owner with only `CREATEDB` lacks; (3) steps 5 and 6 did not name `DB_MIGRATION_PASSWORD`, and step 6
+named neither migration variable, so `check-invariants` connected as the runtime role.
+
+- The variant for an owner without superuser is gone: the section says once that every SQL step runs
+  as a superuser. That settles (1) and (2) at their cause. Decided by the review coordinator, not
+  the owner; listed for the owner.
+- The terminate query has the same `backend_type = 'client backend'` filter as the session check.
+- Steps 5 and 6 give the whole command with `DB_URL`, `DB_MIGRATION_USER` and
+  `DB_MIGRATION_PASSWORD`; the variable table lists `check-invariants` for the migration user (the
+  code already used it: `Main.withMaintenanceDb`).
+- A lost session: "drop the copy and go on from step 3" now holds only before step 8; between the two
+  renames, run the second rename and drop nothing. Step 8 says `DB_URL` names `payments` again (it
+  said "as before", which was the copy in steps 5 and 6). `CREATE ROLE` ends with `;`.
+- **Rehearsed here** (local PostgreSQL 16 from `apt-get download`, 127.0.0.1 only, superuser
+  `payments`; `main` and this build from `installDist`; `./gradlew run` for steps 5 and 6). A script
+  took every command from this README section; only the `…` placeholders were filled in. Synthetic
+  data from `main`: three callers, two accounts, a funding, two transfers, a reversal.
+  - Pass 1 (rollback): a forgotten superuser session on `payments` was ended by the terminate query
+    ("terminating connection due to administrator command"); both checks passed (`f`, no rows); a
+    superuser could not connect ("not currently accepting connections"). Copy, `pg_dump` of the copy,
+    `payments_app` created, `migrate` on the copy (V7 to V10, exit 0), `check-invariants` (exit 0).
+    Step 7: copy dropped and `payments` opened again: still schema 6, the same counts; `main` served,
+    read the balance (4000) and posted a new transfer.
+  - Pass 2 (switch): lock, copy, migrate and check again (all as above); the first rename in one
+    session, then a new session: `\l` (run as `psql -l`) showed `payments_before_upgrade` and
+    `payments_upgrade`, and a client could not connect to `payments` ("does not exist"). The second
+    rename: `payments` open, `payments_before_upgrade` locked, the same counts as the locked
+    database. This build as `payments_app`: readiness 200, a transfer `POSTED`, a funding 201,
+    `check-invariants` exit 0, schema 10.
+  - An earlier run whose data also had a FUNDING entry written outside the API (no snapshot): step 6
+    failed with I11 for that entry, and step 7 left `payments` at schema 6 with the same counts. This
+    build has no exemption for such an entry; that is #21's part.
+  - Not rehearsed: a role that is not a superuser, other PostgreSQL versions, a database of real
+    size, servers behind a load balancer, restoring the dump on another server.
+
 ### 2026-12-24 · Review fixes for #14, round 4: lock the database during the upgrade
 
 Review finding (High): the restore rule could still lose an acknowledged write. Nothing stopped a
