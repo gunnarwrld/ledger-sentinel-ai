@@ -288,6 +288,20 @@ to V8 (V5 created it).
   clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
   `OpenApiContractSpec` (3) pass.
 
+### 2026-12-24 · Review fixes for #21, round 4: the same database lock
+
+Review finding (High): the same restore gap as #14 (no lock between the fingerprint check and
+`pg_restore`, and a fingerprint that could stay equal after writes).
+
+- README "Upgrading a database that has data" takes #14's round-4 procedure word for word: lock with
+  `ALLOW_CONNECTIONS false`, migrate and check a copy, roll back by opening the locked database again,
+  go forward by renaming the copy into place. Only the parts about V11 differ (the target version,
+  what V8, V10 and V11 do to existing rows, the I11 and I9b note, and why an older build cannot
+  post). AI-proposed. No code, migration or test changed.
+- The README no longer says the procedure was rehearsed: the rehearsal above (round 3) covered the
+  fingerprint and `pg_restore` procedure. **Not rehearsed:** no PostgreSQL was available offline on
+  this machine for this round.
+
 ### 2026-12-23 · Review fixes for #21, round 3: evidence instead of dates, one upgrade procedure
 
 Review findings (High): (1) I11 exempted every FUNDING entry older than V8's install time and I9b
