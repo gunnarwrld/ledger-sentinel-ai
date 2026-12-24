@@ -1,11 +1,13 @@
 package io.paymentslab.app;
 
 import io.paymentslab.api.HttpApi;
+import io.paymentslab.outbox.OutboxWorker;
 import io.paymentslab.platform.AppConfig;
 import io.paymentslab.platform.Database;
 import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.HealthService;
 import io.paymentslab.platform.RedisPinger;
+import io.paymentslab.platform.RuntimeDbUserGate;
 import java.util.List;
 
 /** Wires the application together. Main and the integration specs both start it through here. */
@@ -14,11 +16,13 @@ public final class App implements AutoCloseable {
     private final Database database;
     private final RedisPinger redis;
     private final HttpApi api;
+    private final OutboxWorker outbox;
 
-    private App(Database database, RedisPinger redis, HttpApi api) {
+    private App(Database database, RedisPinger redis, HttpApi api, OutboxWorker outbox) {
         this.database = database;
         this.redis = redis;
         this.api = api;
+        this.outbox = outbox;
     }
 
     public static App start(AppConfig config) {
@@ -30,10 +34,16 @@ public final class App implements AutoCloseable {
         Database database = new Database(config);
         RedisPinger redis = new RedisPinger(config.redisUrl());
         try {
+            // A refused user fails startup. If PostgreSQL is down the check is retried, and no
+            // request reaches the database until it passes (ADR 0011).
+            RuntimeDbUserGate dbUser = RuntimeDbUserGate.forDatabase(database.dsl(), config.allowPrivilegedDbUser());
+            dbUser.checkAtStartup();
             HttpApi api = new HttpApi(config.httpBindAddress(), config.httpPort(),
-                    new HealthService(database.dsl(), redis), database.dsl(), faults);
+                    new HealthService(database.dsl(), redis, dbUser), database.dsl(), faults, dbUser);
             api.start();
-            return new App(database, redis, api);
+            // Delivers committed outbox events (ADR 0012). Started after the privilege check.
+            OutboxWorker outbox = config.outboxRelayEnabled() ? new OutboxWorker(database.dsl(), dbUser::isOpen).start() : null;
+            return new App(database, redis, api, outbox);
         } catch (RuntimeException e) {
             redis.close();
             database.close();
@@ -54,6 +64,9 @@ public final class App implements AutoCloseable {
     @Override
     public void close() {
         api.stop();
+        if (outbox != null) {
+            outbox.close();
+        }
         redis.close();
         database.close();
     }

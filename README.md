@@ -6,13 +6,16 @@ A Java 21 portfolio project: internal account-to-account transfers on a double-e
 idempotent APIs and safe concurrency. **Synthetic data only. Not a real payment system.** The code and
 docs use the working name `payments-lab`.
 
-**Built and verified (Phases 1 and 2 of 6):** the ledger core, API keys and account reads, idempotent
-account opening and fundings, transfers with concurrency proofs, operator reversals, and model-based
-runs (50 seeds × 200 random operations checked against a model). Transfers already write their events
-to an outbox table.
+**Built and verified (Phases 1–3 of 6):** the ledger core, API keys and account reads, idempotent account opening
+and fundings, transfers with concurrency proofs, operator reversals, model-based runs (50 seeds ×
+200 random operations checked against a model), and the outbox relay. Transfers write an event in
+the same transaction as the payment. A relay publishes those rows at least once; the consumer
+applies each event once. That is at-least-once delivery, not exactly-once. Crash points C1–C6 are
+covered by `scripts/outbox-crash.sh`. `serve` runs the relay and consumer (`OUTBOX_RELAY_ENABLED=false`
+turns them off).
 
-**Planned, not built yet:** the outbox relay and crash demos (Phase 3), deterministic fraud screening
-(Phase 4), operations and security hardening (Phase 5), benchmarks and local Kubernetes (Phase 6).
+**Planned, not built yet:** deterministic fraud screening (Phase 4), operations and security
+hardening (Phase 5), benchmarks and local Kubernetes (Phase 6).
 Nothing here uses AI or machine learning yet: the planned fraud rules are deterministic and ML is deferred.
 
 [PROGRESS.md](PROGRESS.md) has what is implemented and verified, with the evidence, and says who wrote
@@ -59,8 +62,20 @@ containers and a real Jetty server. `./gradlew build` runs both.
 docker compose up -d --wait
 ```
 
+The Compose user `payments` is a superuser and owns the tables. It is only for migrations and
+`create-caller`. The API connects as `payments_app`, created by `docker/postgres-init/01-app-role.sql`.
+That script runs only when the data directory is empty. On a volume created before this role existed,
+create the role in place before `migrate` (V7 grants to it), and keep the data:
+
 ```bash
-./gradlew run --args=migrate
+docker compose exec postgres psql -U payments -d payments \
+  -c "CREATE ROLE payments_app LOGIN PASSWORD 'payments-app-local-only'"
+```
+
+Deleting the volume (`docker compose down -v`) also works, but only for throwaway local data.
+
+```bash
+DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only ./gradlew run --args=migrate
 ```
 
 ```bash
@@ -75,12 +90,20 @@ Every `/v1` route needs an API key. Create a synthetic caller; the command print
 stores only a SHA-256 hash:
 
 ```bash
-./gradlew -q run --args="create-caller --role CUSTOMER --name alice"
+DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only ./gradlew -q run --args="create-caller --role CUSTOMER --name alice"
 ```
 
 Logs go to stderr, so stdout carries only the command's output. Don't run it where stdout is
 collected as logs. Every POST needs an `Idempotency-Key`; repeating a request with the same key
-returns the stored response instead of doing the work twice. A customer opens an account:
+returns the stored response instead of doing the work twice. Snapshots are kept for 7 days.
+`./gradlew run --args=purge-idempotency` deletes the expired ones; the transfer, funding or account
+they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. Reversal snapshots are never
+purged: no other record stops their key from reversing a second transfer. Purge connects as
+`DB_MIGRATION_USER` and stays off until `./gradlew run --args=enable-idempotency-purge` has run, once
+every server runs schema version 8 or later. `disable-idempotency-purge` waits for a running batch and
+no batch starts after it. Rolling back to a server older than V8 after a purge stays safe for money: V8
+refuses, at commit, any snapshot that reuses a key whose funding or account already exists, so such a
+server's retry of a purged key fails instead of moving money again. A customer opens an account:
 
 ```bash
 curl -s -H "Authorization: Bearer $API_KEY" -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" -d '{"currency":"EUR"}' localhost:8080/v1/accounts
@@ -107,7 +130,9 @@ are for local use only.
 | `HTTP_BIND_ADDRESS` | `127.0.0.1` | Set `0.0.0.0` inside containers |
 | `HTTP_PORT` | `8080` | `0` picks a free port |
 | `DB_URL` | `jdbc:postgresql://localhost:55432/payments` | |
-| `DB_USER` / `DB_PASSWORD` | `payments` / local-only value | Never logged |
+| `DB_USER` / `DB_PASSWORD` | `payments_app` / `payments-app-local-only` | Runtime connection. Never logged |
+| `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD` | same as `DB_USER` / `DB_PASSWORD` | `migrate` and `create-caller`. For Compose, `payments` and the Compose password |
+| `ALLOW_PRIVILEGED_DB_USER` | `false` | `serve` refuses a superuser or the owner of `journal_entries` unless this is `true` |
 | `DB_POOL_SIZE` | `10` | 1–100 |
 | `REDIS_URL` | `redis://localhost:56379` | |
 

@@ -155,6 +155,10 @@ class LedgerGuardsSpec extends Specification {
         insertPosting(tx, entry, account, minor)
         tx.execute("UPDATE accounts SET balance_minor = balance_minor - ? WHERE id = ?::uuid", minor, SystemAccounts.FUNDING)
         tx.execute("UPDATE accounts SET balance_minor = balance_minor + ? WHERE id = ?::uuid", minor, account)
+        tx.execute("""
+                INSERT INTO fundings (journal_entry_id, operator_id, idempotency_key, account_id, amount_minor)
+                SELECT ?::uuid, owner_id, ?, ?::uuid, ?
+                FROM accounts WHERE id = ?::uuid""", entry, "direct-$entry".toString(), account, minor, account)
         entry
     }
 
