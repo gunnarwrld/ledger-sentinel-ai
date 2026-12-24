@@ -8,6 +8,8 @@ import io.paymentslab.ledger.FundingService
 import io.paymentslab.ledger.InvariantChecker
 import io.paymentslab.ledger.LedgerService
 import io.paymentslab.money.TransferAmount
+import io.paymentslab.payments.IdempotencyPurge
+import io.paymentslab.platform.DbRoles
 import io.paymentslab.support.ApiClient
 import io.paymentslab.support.CallerFixtures
 import io.paymentslab.support.CallerFixtures.TestCaller
@@ -17,6 +19,7 @@ import io.paymentslab.support.LedgerFixtures
 import io.paymentslab.support.TestDatabase
 import io.paymentslab.support.TestDatabases
 import java.net.http.HttpResponse
+import org.jooq.impl.DSL
 import spock.lang.Shared
 import spock.lang.Specification
 
@@ -278,6 +281,68 @@ class ReversalApiSpec extends Specification {
         counts() == before
     }
 
+    def "after purge one operator's reversal key still cannot reverse a second transfer, not even through an older writer"() {
+        given: "a fresh operator reverses posted A with key K; posted B is untouched"
+        def purger = CallerFixtures.operator(db.dsl)
+        def sourceA = fundedAccount(alice, 30_00)
+        def sourceB = fundedAccount(alice, 30_00)
+        def destination = LedgerFixtures.accountFor(db.dsl, bob.id)
+        def a = postTransfer(alice, sourceA, destination, 10_00)
+        def b = postTransfer(alice, sourceB, destination, 10_00)
+        def key = newKey()
+        def first = reverse(purger, a.id, key)
+        def control = newKey()
+
+        when: "before purge, K on B"
+        def before = reverse(purger, b.id, key)
+
+        then: "refused by the fingerprint; B is untouched"
+        first.statusCode() == 201
+        before.statusCode() == 422
+        json(before).code == "IDEMPOTENCY_KEY_REUSED"
+        untouched(b.id, sourceB, destination)
+
+        when: "every snapshot of the operator and of alice expires and purge runs"
+        def snapshot = keyRow(purger.id, key)
+        db.dsl.execute("UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE caller_id IN (?::uuid, ?::uuid)",
+                purger.id, alice.id)
+        IdempotencyPurge.enable(db.dsl)
+        def deleted = IdempotencyPurge.run(db.dsl, 100)
+
+        then: "the transfer snapshots, which have a backstop, are gone"
+        deleted >= 2
+        db.dsl.fetchValue("SELECT count(*) FROM idempotency_keys WHERE caller_id = ?::uuid", alice.id) == 0
+
+        when: "after purge, K on B through this server"
+        def after = reverse(purger, b.id, key)
+
+        then: "still refused, B untouched: the reversal snapshot was kept unchanged"
+        after.statusCode() == 422
+        json(after).code == "IDEMPOTENCY_KEY_REUSED"
+        untouched(b.id, sourceB, destination)
+        keyRow(purger.id, key) == snapshot
+
+        when: "an older writer claims K with the SQL it sends (as payments_app)"
+        def legacy = DSL.using(db.jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD)
+        def claimed = legacy.execute(V7_CLAIM, purger.id, "transfer.reverse", key, new byte[32])
+
+        then: "its claim inserts nothing, so it reads the kept snapshot, whose fingerprint (A's) refuses B"
+        claimed == 0
+        keyRow(purger.id, key) == snapshot
+        untouched(b.id, sourceB, destination)
+
+        when: "control: an independent key still reverses B"
+        def other = reverse(purger, b.id, control)
+
+        then:
+        other.statusCode() == 201
+        statusOf(b.id) == "REVERSED"
+        statusOf(a.id) == "REVERSED"
+
+        cleanup:
+        legacy?.close()
+    }
+
     def "ten concurrent reversals of one transfer: exactly one succeeds, nine get 409, and one mirror entry exists"() {
         given:
         def source = fundedAccount(alice, 50_00)
@@ -379,6 +444,26 @@ class ReversalApiSpec extends Specification {
     private long count(String from) {
         db.dsl.fetchValue("SELECT count(*) FROM " + from) as long
     }
+
+    /** B still POSTED: no reversal entry, no reverser, only its posted event, balances as after A's reversal. */
+    private void untouched(Object transferId, UUID source, UUID destination) {
+        assert statusOf(transferId) == "POSTED"
+        assert reversalsOf(transferId) == 0
+        assert reversedBy(transferId) == null
+        assert outboxEventTypes(transferId) == ["transfer.posted"]
+        assert balance(source) == 20_00
+        assert balance(destination) == 10_00
+    }
+
+    private List keyRow(UUID caller, String key) {
+        def row = db.dsl.fetchOne("""SELECT encode(request_hash, 'hex'), response_status, response_body, resource_id::text
+                FROM idempotency_keys WHERE caller_id = ?::uuid AND operation = 'transfer.reverse' AND idempotency_key = ?""",
+                caller, key)
+        row == null ? null : row.intoList()
+    }
+
+    // The claim a V7 server (#15) sends for every POST, copied from PostgreSQL's statement log.
+    private static final String V7_CLAIM = 'insert into "public"."idempotency_keys" ("caller_id", "operation", "idempotency_key", "request_hash") values (cast(? as uuid), ?, ?, ?) on conflict ("caller_id", "operation", "idempotency_key") do nothing'
 
     private static String newKey() {
         UUID.randomUUID().toString()

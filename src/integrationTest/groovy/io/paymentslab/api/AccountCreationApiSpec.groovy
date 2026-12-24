@@ -39,7 +39,8 @@ class AccountCreationApiSpec extends Specification {
 
     def "a customer opens an empty, active EUR account that only they can read"() {
         when:
-        def response = api.post("/v1/accounts", alice.bearer, newKey(), '{"currency":"EUR"}')
+        def key = newKey()
+        def response = api.post("/v1/accounts", alice.bearer, key, '{"currency":"EUR"}')
         def created = json(response)
 
         then:
@@ -56,6 +57,7 @@ class AccountCreationApiSpec extends Specification {
         def asBob = api.get("/v1/accounts/$created.id", bob.bearer)
         json(readBack) == created
         asBob.statusCode() == 404
+        db.dsl.fetchValue("SELECT opening_idempotency_key FROM accounts WHERE id = ?::uuid", created.id) == key
     }
 
     def "an operator can't open accounts: 403 FORBIDDEN, nothing created"() {
