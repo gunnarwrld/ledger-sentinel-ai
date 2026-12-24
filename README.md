@@ -145,33 +145,62 @@ are for local use only.
 One procedure, from the version on `main` (schema V6) straight to this build. `migrate` applies every
 pending migration it bundles (V7 to V10), and older builds cannot write correctly across them: V10
 makes the fraud columns mandatory, so a build before V10 has its transfers refused (`23502`), while
-its fundings and reversals would still post. So no older build may run against the database once
-step 4 starts, and no build in between is ever started.
+its fundings and reversals would still post. So no older build may run against the database after
+step 8, and no build in between is ever started.
+
+The database (the one `DB_URL` names, `payments` below) is locked from step 2 until step 7 or 8:
+nobody can connect to it, so nothing can be written to it. `migrate` and `check-invariants` run on a
+copy, and a rollback opens the locked database again instead of restoring a backup over it. You need
+a superuser, or the owner of the database with `CREATEDB`, and free disk for one more copy of the
+database. Run the SQL below in `psql` connected to another database on the same server (`postgres`),
+never to `payments` itself.
 
 1. **Stop every writer.** Every `serve` process (it also runs the outbox worker), every scheduled
    `purge-idempotency`, and nobody running `create-caller`. Taking a server out of the load balancer
-   is not enough. Then check, as the migration user, that no other session is connected:
-   `SELECT usename, application_name, client_addr FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();`
-   must return no rows.
-2. **Record what has been written, then back up.** Save the output of
-   `SELECT (SELECT count(*) FROM callers), (SELECT count(*) FROM idempotency_keys), (SELECT count(*) FROM journal_entries), (SELECT max(updated_at) FROM payments);`
-   Every acknowledged API write stores an idempotency snapshot, so these numbers change with any write.
-   Then take the backup (`pg_dump -Fc`).
-3. **Create the runtime role** if the database does not have it yet: `CREATE ROLE payments_app LOGIN
+   is not enough; step 2 makes sure.
+2. **Lock the database.** `ALTER DATABASE payments ALLOW_CONNECTIONS false;` then end the sessions
+   still open: `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'payments';`
+   The lock holds when these two checks pass:
+   `SELECT datallowconn FROM pg_database WHERE datname = 'payments';` returns `f`, and
+   `SELECT usename, application_name, client_addr FROM pg_stat_activity WHERE datname = 'payments' AND backend_type = 'client backend';`
+   returns no rows (only a superuser can end a superuser's session). From here no role can open a
+   session on `payments`, superusers included. `CONNECTION LIMIT 0` or `REVOKE CONNECT` would not do:
+   neither applies to a superuser, and on `main` the server logs in as the owner of the tables
+   (`payments`, a superuser in Compose). The lock is stored in the catalog, so it stays if your
+   session drops or the server restarts. If you lose your session at any step, connect to `postgres`
+   again, run the two checks, drop the copy if there is one (`DROP DATABASE IF EXISTS
+   payments_upgrade;`) and go on from step 3.
+3. **Copy, then back up the copy.** `CREATE DATABASE payments_upgrade TEMPLATE payments OWNER payments;`
+   (name the owner of `payments`; `\l` shows it). If it reports other sessions on `payments`, run the
+   two checks again and retry. The copy holds every write acknowledged before the lock; the locked
+   `payments` stays as it is and is the restore point. Then back up the copy off the server:
+   `pg_dump -Fc -d payments_upgrade`. `CREATE DATABASE` does not copy database-level `GRANT`s or
+   `ALTER DATABASE … SET` values; `main` sets none, so apply to the copy any you added yourself.
+4. **Create the runtime role** if the server does not have it yet: `CREATE ROLE payments_app LOGIN
    PASSWORD '…'` (V7 grants to it; see "Run locally").
-4. **Migrate with this build:** `DB_MIGRATION_USER=… ./gradlew run --args=migrate`. It logs the schema
-   version; it must be 10. Old payments become `UNSCREENED` (ruleset `none`, no reasons). A held
-   `REVIEW_REQUIRED` payment stays held, with no screening evidence made up: an operator approves it
-   (approval re-checks the source's owner and its funds) or declines it with `POST /v1/admin/reviews/{id}`.
-5. **Check before traffic returns:** `./gradlew run --args=check-invariants` must print nothing and exit 0.
-6. **Decide.** If step 4 or 5 failed, restore: first run step 2's query again; only if it gives the same
-   numbers (nothing has been written since the backup), restore the backup and start the old build.
-   Otherwise fix forward.
-7. **Start this build** (`DB_USER=payments_app`) on one server without traffic; `GET /health/ready` must
-   answer 200. Then start the others and send traffic.
+5. **Migrate the copy with this build:**
+   `DB_URL=jdbc:postgresql://…/payments_upgrade DB_MIGRATION_USER=… ./gradlew run --args=migrate`.
+   It logs the schema version; it must be 10. Old payments become `UNSCREENED` (ruleset `none`, no
+   reasons). A held `REVIEW_REQUIRED` payment stays held, with no screening evidence made up: an
+   operator approves it (approval re-checks the source's owner and its funds) or declines it with
+   `POST /v1/admin/reviews/{id}`.
+6. **Check the copy:** with the same `DB_URL`, `./gradlew run --args=check-invariants` must print
+   nothing and exit 0.
+7. **Roll back if step 5 or 6 failed:** `DROP DATABASE payments_upgrade;` then
+   `ALTER DATABASE payments ALLOW_CONNECTIONS true;` and start the old build. Nothing is restored and
+   nothing is lost: nobody has been able to write to `payments` since step 2. Otherwise go on.
+8. **Switch, then start this build.** Run the two checks of step 2 again; only if they pass,
+   `ALTER DATABASE payments RENAME TO payments_before_upgrade;` and then
+   `ALTER DATABASE payments_upgrade RENAME TO payments;`. The new `payments` accepts connections; the
+   old one stays locked under its new name. Start this build (`DB_USER=payments_app`, `DB_URL` as
+   before) on one server without traffic; `GET /health/ready` must answer 200. Then start the others
+   and send traffic.
 
-From step 7 on, fix forward only: never restore the backup (it would lose every write since) and never
-start an older build. Purge stays as it was; enable it only once every server runs this build.
+From step 8 on, fix forward only: never go back to `payments_before_upgrade` or the dump (they lack
+every write since) and never start an older build. Drop `payments_before_upgrade` once you no longer
+need it to compare. The dump is only for losing the server before step 8: `pg_restore` it into an
+empty database on the new server before any writer starts (nothing is locked there, so it connects
+as usual). Purge stays as it was; enable it only once every server runs this build.
 
 ## License
 

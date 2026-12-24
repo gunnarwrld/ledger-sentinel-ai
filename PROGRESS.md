@@ -184,6 +184,27 @@ relay committed `PUBLISHED`.
   effect once, 0 leases, 0 queued (round 1: 5 leases). New unit `InProcessOutboxQueueSpec` (2).
   `OutboxCrashSpec` (C1–C6 and the kill -9 restart) and `OutboxDeliveryApiSpec` pass.
 
+### 2026-12-24 · Review fixes for #14, round 4: lock the database during the upgrade
+
+Review finding (High): the restore rule could still lose an acknowledged write. Nothing stopped a
+new session between the fingerprint check and `pg_restore`, and the fingerprint could stay equal
+after writes (a purge's delete and a new account cancel out; outbox and other tables were not in it).
+
+- README "Upgrading a database that has data": the fingerprint is gone. Step 2 locks the database
+  with `ALTER DATABASE … ALLOW_CONNECTIONS false`, ends the open sessions and checks both; `migrate`
+  and `check-invariants` run on a copy (`CREATE DATABASE … TEMPLATE`), which is also what `pg_dump`
+  backs up. A rollback drops the copy and opens the locked database again, so nothing is restored
+  over it; going forward renames the copy into place while the old database stays locked. The text
+  says who can run it, what to do after a lost session, and why `CONNECTION LIMIT` or
+  `REVOKE CONNECT` would not stop `main`'s server (it logs in as the table owner, a superuser in
+  Compose). AI-proposed; listed for the owner. No code, migration or test changed.
+- Checked against the PostgreSQL documentation (versions 16, 18 and current): `ALLOW_CONNECTIONS`
+  ("no one can connect", existing sessions stay until ended), `CONNECTION LIMIT` (not enforced for
+  superusers), `CREATE DATABASE … TEMPLATE` (fails while the source has other sessions; does not copy
+  database-level grants or settings), rename and `pg_terminate_backend` rights, `pg_hba.conf` (needs
+  file access and a reload; not used).
+- **Not rehearsed:** no PostgreSQL was available offline on this machine for this round.
+
 ### 2026-12-23 · Review fixes for #14, round 3: foreign holds, review keys, one upgrade procedure
 
 Review findings (High): (1) approving a held payment posted it without checking that its recorded
