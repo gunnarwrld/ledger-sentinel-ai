@@ -109,6 +109,23 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-26 · Accept only statement cursors the API emits
+
+**VERIFIED locally for the isolated specs.** The previous decoder accepted padded strings
+and alternate spellings of the last character. The statement API only emits the unpadded
+form. A decoded posting ID must round-trip to that exact string. Existing valid pages keep
+their IDs. This is a proposed Phase 2 maintenance fix pending student review. The phase
+decision and the student's rationale remain open.
+
+- Before the change, Spock reported `22 tests completed, 3 failed` in `EntryCursorSpec`.
+  Each additional example expected an exception that the old decoder did not raise.
+- After the change, `EntryCursorSpec` passed 22/22. Across seven specs covering the cursor,
+  amounts, journal rules and payment states, XML results totalled 92 tests, zero failures,
+  errors or skips. Used JDK 21, Gradle 9.8.2 and the pinned Spock and Groovy versions.
+- The temporary Gradle project pointed directly at the source and spec files. It needed
+  no database. Docker was unavailable for the regular jOOQ generation step. Run
+  `./gradlew build` with Docker before integrating, including the HTTP and model tests.
+
 ### 2026-12-08 · Pool exhaustion returns 503 DEPENDENCY_UNAVAILABLE
 
 Requested in GitHub issue #8. Hikari's 1 s acquire timeout (the pool is exhausted, or PostgreSQL

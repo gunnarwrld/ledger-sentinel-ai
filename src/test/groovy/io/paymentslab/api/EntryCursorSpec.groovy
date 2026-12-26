@@ -46,6 +46,9 @@ class EntryCursorSpec extends Specification {
         "null"                                 | null
         "empty"                                | ""
         "not base64url"                        | "a*b"
+        "one padding character"                | b64("v1:42") + "="
+        "two padding characters"               | b64("v1:1") + "=="
+        "noncanonical trailing bits"           | "djE6NDJ"
         "no version prefix"                    | b64("42")
         "an unknown version"                   | b64("v2:42")
         "zero"                                 | b64("v1:0")
