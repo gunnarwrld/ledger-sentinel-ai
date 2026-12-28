@@ -490,9 +490,9 @@ Test isolation therefore **cannot delete ledger rows**. Instead, each spec gets 
 from a migrated template (`CREATE DATABASE … TEMPLATE …`), which is fast and never fights the
 append-only triggers.
 
-Phase 5 adds two database roles: `payments_owner` (migrations) and `payments_app` (runtime, with
-`INSERT/SELECT` on ledger tables and column-level `UPDATE` only where needed, for example
-`accounts(balance_minor, updated_at)`).
+The runtime role is `payments_app` (ADR 0011): `INSERT`/`SELECT` on the ledger tables and column-level
+`UPDATE` only where the application writes, for example `accounts(balance_minor, updated_at)`.
+Migrations and `create-caller` use the table owner. In Compose that owner is the superuser `payments`.
 
 ---
 
@@ -607,7 +607,7 @@ exists before any POST endpoint ships.
 ### Phase 5: operations and security
 - [ ] Auth hardening, operator role, BOLA tests on every account-scoped route, body/field limits, secrets only via env or secret files and never logged
 - [ ] JSON logs with correlation id (`X-Request-Id` in and out, MDC); Micrometer/Prometheus metrics for transfer outcomes, idempotency replays and conflicts, lock retries and deadlocks, fraud decisions per rule, outbox age, backlog, retries and dead count
-- [ ] Readiness semantics, migration strategy (expand/contract, run as a separate step), DB roles, audit and retention doc, idempotency purge job
+- [ ] Readiness semantics, migration strategy (expand/contract, run as a separate step), DB roles (runtime role done: ADR 0011), audit and retention doc, idempotency purge job
 
 ### Phase 6: performance and packaging
 - [ ] Benchmark spec agreed before running: environment, versions, dataset, distribution, mix, duplicate rate, arrival rate, warm-up, duration, pool sizes, ≥ 3 repetitions

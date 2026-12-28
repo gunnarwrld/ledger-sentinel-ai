@@ -28,6 +28,7 @@ import io.paymentslab.payments.TransferService;
 import io.paymentslab.platform.ContentionException;
 import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.HealthService;
+import io.paymentslab.platform.RuntimeDbUserGate;
 import io.paymentslab.platform.TxRunner;
 import java.io.UncheckedIOException;
 import java.sql.SQLTransientConnectionException;
@@ -87,6 +88,7 @@ public final class HttpApi {
     private final int requestedPort;
     private final HealthService health;
     private final DSLContext db;
+    private final RuntimeDbUserGate dbUser;
     private final Callers callers = new Callers();
     private final AccountQueries accounts = new AccountQueries();
     private final AccountOpening accountOpening = new AccountOpening();
@@ -101,7 +103,13 @@ public final class HttpApi {
     }
 
     public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults) {
+        this(bindAddress, port, health, db, faults, RuntimeDbUserGate.OPEN);
+    }
+
+    public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults,
+            RuntimeDbUserGate dbUser) {
         this.bindAddress = bindAddress;
+        this.dbUser = dbUser;
         this.requestedPort = port;
         this.health = health;
         this.db = db;
@@ -135,6 +143,13 @@ public final class HttpApi {
         // The size check is first and looks only at Content-Length, so an oversized or chunked
         // body is never buffered (threat T16) and a refusal reveals no route.
         http.before("/v1/*", guarded((Filter) this::rejectOversizedBody));
+        // No /v1 request touches the database (authentication included) until the runtime user
+        // has passed the privilege check (ADR 0011).
+        http.before("/v1/*", guarded((Filter) (request, response) -> {
+            if (!dbUser.isOpen()) {
+                throw ApiException.dependencyUnavailable();
+            }
+        }));
         http.before("/v1/*", guarded((Filter) (request, response) -> {
             request.attribute(CALLER, authenticate(request));
         }));

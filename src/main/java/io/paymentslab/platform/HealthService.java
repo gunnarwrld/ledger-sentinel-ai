@@ -21,10 +21,16 @@ public final class HealthService {
 
     private final DSLContext db;
     private final RedisPinger redis;
+    private final RuntimeDbUserGate dbUser;
 
     public HealthService(DSLContext db, RedisPinger redis) {
+        this(db, redis, RuntimeDbUserGate.OPEN);
+    }
+
+    public HealthService(DSLContext db, RedisPinger redis, RuntimeDbUserGate dbUser) {
         this.db = db;
         this.redis = redis;
+        this.dbUser = dbUser;
     }
 
     public Readiness readiness() {
@@ -35,6 +41,10 @@ public final class HealthService {
     }
 
     private Status postgres() {
+        // A database this process may not use yet (privilege check pending or refused) is not ready.
+        if (!dbUser.isOpen()) {
+            return Status.DOWN;
+        }
         try {
             db.selectOne().queryTimeout(1).fetch();
             return Status.UP;

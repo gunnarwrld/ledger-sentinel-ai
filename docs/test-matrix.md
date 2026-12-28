@@ -127,4 +127,16 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 |---|---|---|---|
 | Hikari's 1 s acquire timeout (pool exhausted) returns 503 `DEPENDENCY_UNAVAILABLE` with `Retry-After: 1`, not a generic 500; the waiting transfer then posts once and a duplicate replays it | `PoolExhaustionApiSpec` | integration | VERIFIED |
 
+## Runtime database role (ADR 0011)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| `DB_USER` defaults to `payments_app`; migration credentials fall back to it and can be set separately; both passwords are redacted; `ALLOW_PRIVILEGED_DB_USER` is true only for the word `true` | `AppConfigSpec` | unit | VERIFIED |
+| As `payments_app`, `UPDATE postings`, `DELETE FROM journal_entries`, `TRUNCATE postings`, `ALTER TABLE postings DISABLE TRIGGER`, `UPDATE accounts.allow_negative`, `UPDATE payments.amount_minor`, `INSERT INTO callers` and `SELECT flyway_schema_history` fail with SQLSTATE 42501 | `RuntimeRoleSpec` | integration | VERIFIED |
+| As `payments_app`, a funding, a transfer, a reversal and an account opening succeed through the API; `InvariantChecker` reports nothing afterwards | `RuntimeRoleSpec` | integration | VERIFIED |
+| `serve` refuses the table owner and accepts `payments_app`; `ALLOW_PRIVILEGED_DB_USER=true` lets the owner start | `RuntimeRoleSpec` | integration | VERIFIED |
+| The privilege check gates database traffic: pending while PostgreSQL is down, opens once it passes, stays closed once it refuses | `RuntimeDbUserGateSpec` | unit | VERIFIED |
+| Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
+| A non-superuser login that serves before migrating stays pending while `journal_entries` is missing, and is refused once its own migration makes it the owner | `RuntimeRoleSpec` | integration | VERIFIED (local PostgreSQL 16) |
+
 Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.

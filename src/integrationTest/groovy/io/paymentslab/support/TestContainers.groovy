@@ -1,6 +1,8 @@
 package io.paymentslab.support
 
 import io.paymentslab.platform.AppConfig
+import io.paymentslab.platform.DbRoles
+import java.sql.DriverManager
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
@@ -21,15 +23,21 @@ final class TestContainers {
                 .withExposedPorts(REDIS_PORT)
     }
 
-    /** App config pointing at the given containers, on an ephemeral HTTP port. */
+    /** App config pointing at the given containers, on an ephemeral HTTP port, as the runtime role. */
     static AppConfig appConfig(PostgreSQLContainer postgres, GenericContainer redis) {
+        DriverManager.getConnection(postgres.jdbcUrl, postgres.username, postgres.password).withCloseable {
+            DbRoles.createAppRoleIfMissing(it)
+        }
         new AppConfig(
                 "127.0.0.1",
                 0,
                 postgres.jdbcUrl,
+                DbRoles.APP,
+                DbRoles.LOCAL_APP_PASSWORD,
+                4,
+                "redis://${redis.host}:${redis.getMappedPort(REDIS_PORT)}".toString(),
                 postgres.username,
                 postgres.password,
-                4,
-                "redis://${redis.host}:${redis.getMappedPort(REDIS_PORT)}".toString())
+                false)
     }
 }

@@ -18,7 +18,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 | **Phase 2 overall** | **VERIFIED**; waiting for the student's review |
 | Phase 3: outbox, recovery demos | PLANNED |
 | Phase 4: fraud rules, Redis velocity | PLANNED |
-| Phase 5: ops and security | PLANNED |
+| Phase 5: ops and security | PLANNED (runtime DB role **VERIFIED**, ADR 0011) |
 | Phase 6: benchmarks, Kubernetes | PLANNED |
 
 ### Phase 1 acceptance (DESIGN §12)
@@ -105,6 +105,43 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2026-12-23 · Review fix for #15, round 2: no journal, no verdict
+
+Review finding (High): a missing `journal_entries` counted as "does not own". A non-superuser migration
+login started as `serve` before V2 passed the check, the gate cached it, and after that login migrated
+it was served as the table owner without `ALLOW_PRIVILEGED_DB_USER`.
+
+- `RuntimeDbUser` now keeps the check pending while `public.journal_entries` does not exist (a superuser
+  is still refused at once; the override still lets any user start). README and ADR 0011 also say how
+  to create `payments_app` in place on a database with data, instead of deleting the volume.
+- **Verified here** (integration specs against a local PostgreSQL 16.16 standing in for the CI
+  container; CI uses 18): new `RuntimeRoleSpec` feature: serve as a non-superuser schema owner on an
+  empty database, readiness 503 and the log says the journal does not exist; migrate as that login;
+  the next probe refuses it, `/v1` 503, nothing stored. Without the fix it fails (readiness 200 before
+  migration). With the fix all 13 `RuntimeRoleSpec` features pass.
+- `HealthApiSpec` started `serve` on a container nobody had migrated and expected readiness 200. An
+  unmigrated database is now (correctly) unready, so its setup runs `migrate` first, like a real
+  deployment. Its assertions are unchanged.
+
+### 2026-12-23 · Review fix for #15: privilege check gates database traffic
+
+Review finding (High): when PostgreSQL was down at startup, `serve` skipped the only privilege check, so
+the owner could be served once the pool reconnected, without `ALLOW_PRIVILEGED_DB_USER`.
+
+- `RuntimeDbUserGate` holds the check's result. A refused user still fails startup. A database that
+  cannot be queried leaves the gate closed: liveness answers, readiness and every `/v1` request
+  (authentication included) get 503 `DEPENDENCY_UNAVAILABLE`, and the next probe or request reruns the
+  check. Passed once, it stays open; refused after recovery, it stays closed and logs the user's name.
+- ADR 0011's decision text and the test matrix describe the new behaviour.
+- **Verified here:** `./gradlew test` → 204 run / 0 failed (new `RuntimeDbUserGateSpec`: 4 features).
+  Smoke run against a local PostgreSQL 18.7 started after the app: as the superuser, `/health/live`
+  200 throughout; after recovery `/health/ready` and `/v1/accounts/{id}` stayed 503 and the log
+  showed `database traffic blocked: refusing to serve as database user postgres`. As `payments_app`,
+  `/v1` answered 401 for an unknown key after recovery (traffic allowed).
+- **IMPLEMENTED, runs in CI:** two `RuntimeRoleSpec` features drive the same sequence through a TCP
+  relay in front of the test container (owner refused after recovery, nothing stored; `payments_app`
+  served). Not run here: no Docker on this machine.
 
 ### 2026-12-08 · Request body limits and `Error`s (issue #11)
 
@@ -661,6 +698,25 @@ own rationale.
 | — | Money representation | 0004 | Claude | `long` minor units, checked arithmetic | **Student, 2026-11-03: proposes to accept, pending final confirmation** | "A long stores cents exactly and keeps arithmetic simple for this single-currency system. double can introduce rounding errors; BigDecimal is exact but adds scale and rounding-policy complexity we don't currently need. Checked arithmetic prevents silent overflow." (2026-11-03) |
 | — | License | — | Claude (asked, noting the student's `matchday-hub` uses MIT) | MIT | **Student, 2026-11-04: MIT** | *(none given)* |
 
+### 2026-12-08 · Runtime role `payments_app` (issue #9, ADR 0011)
+
+The API was connecting as Compose's `payments` user, a superuser and the owner of every ledger table,
+so it could disable the append-only triggers. V7 grants `payments_app` only the statements the
+application runs. The role is created outside Flyway. `serve` uses `DB_USER` (default `payments_app`)
+and refuses a superuser or the owner of `journal_entries` unless `ALLOW_PRIVILEGED_DB_USER=true`.
+`migrate` and `create-caller` use `DB_MIGRATION_USER`, falling back to `DB_USER`.
+
+**Green run:** `./gradlew build` → BUILD SUCCESSFUL in 1m 17s. `test` 200 run / 0 failed / 0 skipped;
+`integrationTest` 357 run / 0 failed / 0 skipped. `RuntimeRoleSpec`: the eight forbidden statements
+return SQLSTATE 42501 (`permission denied` or `must be owner`, not the append-only trigger); a
+funding, a transfer, a reversal and an account opening succeed as `payments_app` and
+`InvariantChecker` reports nothing; `serve` refuses the table owner and starts it when
+`ALLOW_PRIVILEGED_DB_USER=true`.
+
+A separate red run of `RuntimeRoleSpec` before the grants was not captured.
+
+**Compose smoke:** `docker compose up -d --wait`, then `migrate` with `DB_MIGRATION_USER=payments` applied 7 migrations (schema version 7). `serve` with the default `DB_USER` logged `dbUser=payments_app` and `dbPassword=***`, and `GET /health/ready` returned 200. `serve` with `DB_USER=payments` exited 1: `refusing to serve as database user payments`. `create-caller` with the migration user created a caller; the key was printed on stdout only.
+
 ## Authorship
 
 Everything below was written by Claude. The last column is for the student's own assessment.
@@ -697,3 +753,4 @@ Everything below was written by Claude. The last column is for the student's own
 | `LedgerService.reverse`, `EntryKind.allowsPostingTo`, the I9 mirror check, `TransferService.reverse`, V6 `reversed_by`, the reversal route | — |
 | Slice 2e specs: `EntryKindSpec`, `ReversalApiSpec`, reversal features in `LedgerServiceSpec`, `InvariantCheckerSpec`, `TransferAtomicitySpec` | — |
 | Slice 2f: `LedgerModel`, `ModelRun`, `LedgerModelSpec`; the per-operation key and boundary features | — |
+| Runtime role: V7 grants, `DbRoles`, `RuntimeDbUser`, `RuntimeRoleSpec`, ADR 0011 | — |
