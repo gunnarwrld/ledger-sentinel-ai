@@ -50,6 +50,17 @@ final class ApiException extends RuntimeException {
                 List.copyOf(errors), null);
     }
 
+    /** A POST with no Content-Length, such as chunked transfer encoding. The body is not read. */
+    static ApiException lengthRequired() {
+        return of(411, "Length Required", "LENGTH_REQUIRED", "A Content-Length header is required.");
+    }
+
+    /** Declared body larger than {@link HttpApi#MAX_BODY_BYTES}. The body is not read. */
+    static ApiException contentTooLarge() {
+        return of(413, "Content Too Large", "CONTENT_TOO_LARGE",
+                "The request body is larger than " + HttpApi.MAX_BODY_BYTES + " bytes.");
+    }
+
     static ApiException idempotencyKeyMissing() {
         return of(400, "Bad Request", "IDEMPOTENCY_KEY_MISSING", "This operation needs an Idempotency-Key header.");
     }
