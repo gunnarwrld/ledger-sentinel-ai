@@ -195,8 +195,8 @@ class OutboxCrashSpec extends Specification {
         def paymentId = UUID.randomUUID()
         def eventId = UUID.randomUUID()
         db.dsl.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
-                currency, amount_minor, status, journal_entry_id)
-                VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 2000, 'POSTED', ?::uuid)""",
+                currency, amount_minor, status, journal_entry_id, fraud_ruleset, fraud_outcome, fraud_reasons)
+                VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 2000, 'POSTED', ?::uuid, 'v1', 'APPROVE', '{}')""",
                 paymentId, owner, "idem-$paymentId".toString(), alice, bob, entry)
         db.dsl.execute("""INSERT INTO outbox_events (event_id, aggregate_type, aggregate_id, event_type, payload)
                 VALUES (?::uuid, 'transfer', ?::uuid, 'transfer.posted', '{}'::jsonb)""",

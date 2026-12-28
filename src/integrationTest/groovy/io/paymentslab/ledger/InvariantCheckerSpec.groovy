@@ -134,8 +134,8 @@ class InvariantCheckerSpec extends Specification {
         def owner = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice)
         def payment = UUID.randomUUID()
         db.dsl.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
-                currency, amount_minor, status, journal_entry_id)
-                VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 2000, 'POSTED', ?::uuid)""",
+                currency, amount_minor, status, journal_entry_id, fraud_ruleset, fraud_outcome, fraud_reasons)
+                VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 2000, 'POSTED', ?::uuid, 'v1', 'APPROVE', '{}')""",
                 payment, owner, "idem-$payment".toString(), alice, bob, entry)
 
         expect: "the matching amount is clean"

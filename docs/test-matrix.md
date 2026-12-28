@@ -165,4 +165,21 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | A full in-process queue leaves the rest of the batch `PENDING` with no attempt counted; after five failed consumptions the live worker holds no lease and nothing queued, and recovery applies the event once | `OutboxRelaySpec`, `InProcessOutboxQueueSpec` | integration, unit | VERIFIED (local PostgreSQL 16) |
 | `OUTBOX_RELAY_ENABLED` is on unless it is the word `false` | `AppConfigSpec` | unit | VERIFIED |
 
-Phases 4–6 are listed in DESIGN §12 and get rows here when each phase starts.
+## Phase 4 (implemented)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| Ruleset v1: amount ≥ review threshold → REVIEW; amount ≥ hard cap → DECLINE (both reasons kept); attempts fire only above N; daily sum fires only above the limit; first payment to a new destination fires only above X; Redis-down reviews and a decline still wins | `FraudRulesSpec` | unit | VERIFIED |
+| I14: Lua window excludes `now−w` and includes `now−w+1ms` (attempts and 24 h sum), injected clock; same key counts once; 32 concurrent attempts count as 32 | `RedisVelocitySpec` | integration | VERIFIED |
+| REVIEW_REQUIRED and RISK_DECLINED store the ruleset, outcome and reason codes and write no journal entry; a sub-threshold amount still posts | `FraudApiSpec` | integration | VERIFIED |
+| Operator review: approve posts once and replays; decline writes no entry; approve with insufficient funds stores DECLINED(INSUFFICIENT_FUNDS) and no entry; customers get 403; unknown id 404 with a control; a POSTED transfer gets 409 | `FraudApiSpec` | integration | VERIFIED |
+| Logs contain `ruleset`, `outcome` and reason codes, and not the reference, the idempotency key or the word balance | `FraudApiSpec` | integration | VERIFIED |
+| Upgrade: V10 on a V9 database with payments marks them `UNSCREENED` (ruleset `none`, no reasons); an old POSTED payment reverses through the API as `payments_app` with an `UNSCREENED` event; a new transfer stores a real decision; an `UNSCREENED` insert is refused (23514) | `FraudUpgradeSpec` | integration | IMPLEMENTED (runs in CI) |
+| Both review decisions run as `payments_app` (V10 grants `decline_reason` and `journal_entry_id`) | `FraudApiSpec` | integration | IMPLEMENTED (runs in CI) |
+| Upgrade: a V9 `REVIEW_REQUIRED` payment stays held and `UNSCREENED` (no invented evidence); as `payments_app` an operator approves one (posts) and declines another (`RISK_DECLINED`); events say `UNSCREENED`; invariants clean | `FraudUpgradeSpec` | integration | VERIFIED (local PostgreSQL 16.16) |
+| Upgrade: a V9 `REVIEW_REQUIRED` payment whose caller does not own the source (bob's funded account, alice as caller) cannot be approved: 422 `INVALID_ACCOUNT_COMBINATION`, still held, no entry, no event, balances unchanged; declining it works and moves nothing | `FraudUpgradeSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| After purge, one operator's review key still cannot approve a second held transfer: purge keeps review snapshots, so the API (and a V7 writer's claim, as `payments_app`) gets the stored fingerprint and refuses (422); B stays held with no entry, its events and balances unchanged before and after purge; an independent key approves B | `FraudApiSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| `check-invariants` prints nothing and exits 0 on a clean ledger; prints each violation (I11 for an entry written outside the API) and exits 1 otherwise | `MaintenanceCommandsSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| D5: stopping Redis routes the next transfer to REVIEW (`VELOCITY_UNAVAILABLE`), moves no money, and `/health/ready` stays 200 with `redis: DOWN` | `FraudOutageSpec` | integration | VERIFIED |
+
+Phases 5 and 6 are listed in DESIGN §12 and get rows here when each phase starts.

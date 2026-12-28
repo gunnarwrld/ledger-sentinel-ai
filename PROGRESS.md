@@ -6,7 +6,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 
 | Area | Status |
 |---|---|
-| Design proposal (`docs/DESIGN.md`) | D1–D4, D7, D8, D9, D10, D11 decided; D5 and D6 open |
+| Design proposal (`docs/DESIGN.md`) | D1–D4, D7, D8, D9, D10, D11 decided; D5 and D6 recorded in ADR 0013 with Phase 4 |
 | Phase 2 plan (`docs/phase-2-plan.md`) | Approved by the student (2026-10-29) |
 | Phase 1: skeleton, PostgreSQL 18, health, Money, config, OpenAPI v0, threat model, ADRs, test matrix | **VERIFIED** (2026-10-29) |
 | Phase 2, Slice 2a: ledger core (journal, guards, LedgerService, InvariantChecker) | **VERIFIED** (2026-10-29) |
@@ -17,7 +17,7 @@ Labels: **PLANNED** (designed, no code) · **IMPLEMENTED** (code exists) · **VE
 | Phase 2, Slice 2f: model-based runs (50 seeds × 200 operations through the API) | **VERIFIED** (2026-11-03) |
 | **Phase 2 overall** | **VERIFIED**; waiting for the student's review |
 | Phase 3: outbox relay, idempotent consumer, crash demos | **VERIFIED** (2026-12-08) |
-| Phase 4: fraud rules, Redis velocity | PLANNED |
+| Phase 4: fraud rules, Redis velocity | **VERIFIED** (2026-12-08); see the log. Defaults stay above any legal amount, so Phases 1–2 behaviour is unchanged unless thresholds are lowered |
 | Phase 5: ops and security | PLANNED (runtime DB role **VERIFIED**, ADR 0011) |
 | Phase 6: benchmarks, Kubernetes | PLANNED |
 
@@ -78,7 +78,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   `OutboxCrashSpec` checks delivery and a single consumer effect after recovery.
 - A customer can learn whether an account id exists by sending a transfer to it (T25, accepted: ids are
   random UUIDs).
-- No fraud screening yet; the slot is marked in `TransferService` (Phase 4).
+- Fraud screening is on (Phase 4). Default thresholds sit above any legal transfer, so they do not change existing outcomes until a deployment lowers them.
 - Every funding locks the SYSTEM account first (its id sorts lowest), so fundings serialize on that
   row. Acceptable for an operator action; measure in Phase 6.
 - `LedgerModelSpec` runs one operation at a time; concurrency is covered by the concurrency specs, not
@@ -183,6 +183,136 @@ relay committed `PUBLISHED`.
   3 handled); a trigger fails the first five `event_deliveries` inserts while the live worker runs →
   effect once, 0 leases, 0 queued (round 1: 5 leases). New unit `InProcessOutboxQueueSpec` (2).
   `OutboxCrashSpec` (C1–C6 and the kill -9 restart) and `OutboxDeliveryApiSpec` pass.
+
+### 2026-12-24 · Review fixes for #14, round 5: superuser only, and the upgrade rehearsed
+
+Review findings (Medium, README only): (1) the terminate query in step 2 had no `backend_type`
+filter, so an owner without superuser hit `permission denied` on an autovacuum worker or another
+role's session and the whole query stopped; (2) `CREATE ROLE` in step 4 needs `CREATEROLE`, which an
+owner with only `CREATEDB` lacks; (3) steps 5 and 6 did not name `DB_MIGRATION_PASSWORD`, and step 6
+named neither migration variable, so `check-invariants` connected as the runtime role.
+
+- The variant for an owner without superuser is gone: the section says once that every SQL step runs
+  as a superuser. That settles (1) and (2) at their cause. Decided by the review coordinator, not
+  the owner; listed for the owner.
+- The terminate query has the same `backend_type = 'client backend'` filter as the session check.
+- Steps 5 and 6 give the whole command with `DB_URL`, `DB_MIGRATION_USER` and
+  `DB_MIGRATION_PASSWORD`; the variable table lists `check-invariants` for the migration user (the
+  code already used it: `Main.withMaintenanceDb`).
+- A lost session: "drop the copy and go on from step 3" now holds only before step 8; between the two
+  renames, run the second rename and drop nothing. Step 8 says `DB_URL` names `payments` again (it
+  said "as before", which was the copy in steps 5 and 6). `CREATE ROLE` ends with `;`.
+- **Rehearsed here** (local PostgreSQL 16 from `apt-get download`, 127.0.0.1 only, superuser
+  `payments`; `main` and this build from `installDist`; `./gradlew run` for steps 5 and 6). A script
+  took every command from this README section; only the `…` placeholders were filled in. Synthetic
+  data from `main`: three callers, two accounts, a funding, two transfers, a reversal.
+  - Pass 1 (rollback): a forgotten superuser session on `payments` was ended by the terminate query
+    ("terminating connection due to administrator command"); both checks passed (`f`, no rows); a
+    superuser could not connect ("not currently accepting connections"). Copy, `pg_dump` of the copy,
+    `payments_app` created, `migrate` on the copy (V7 to V10, exit 0), `check-invariants` (exit 0).
+    Step 7: copy dropped and `payments` opened again: still schema 6, the same counts; `main` served,
+    read the balance (4000) and posted a new transfer.
+  - Pass 2 (switch): lock, copy, migrate and check again (all as above); the first rename in one
+    session, then a new session: `\l` (run as `psql -l`) showed `payments_before_upgrade` and
+    `payments_upgrade`, and a client could not connect to `payments` ("does not exist"). The second
+    rename: `payments` open, `payments_before_upgrade` locked, the same counts as the locked
+    database. This build as `payments_app`: readiness 200, a transfer `POSTED`, a funding 201,
+    `check-invariants` exit 0, schema 10.
+  - An earlier run whose data also had a FUNDING entry written outside the API (no snapshot): step 6
+    failed with I11 for that entry, and step 7 left `payments` at schema 6 with the same counts. This
+    build has no exemption for such an entry; that is #21's part.
+  - Not rehearsed: a role that is not a superuser, other PostgreSQL versions, a database of real
+    size, servers behind a load balancer, restoring the dump on another server.
+
+### 2026-12-24 · Review fixes for #14, round 4: lock the database during the upgrade
+
+Review finding (High): the restore rule could still lose an acknowledged write. Nothing stopped a
+new session between the fingerprint check and `pg_restore`, and the fingerprint could stay equal
+after writes (a purge's delete and a new account cancel out; outbox and other tables were not in it).
+
+- README "Upgrading a database that has data": the fingerprint is gone. Step 2 locks the database
+  with `ALTER DATABASE … ALLOW_CONNECTIONS false`, ends the open sessions and checks both; `migrate`
+  and `check-invariants` run on a copy (`CREATE DATABASE … TEMPLATE`), which is also what `pg_dump`
+  backs up. A rollback drops the copy and opens the locked database again, so nothing is restored
+  over it; going forward renames the copy into place while the old database stays locked. The text
+  says who can run it, what to do after a lost session, and why `CONNECTION LIMIT` or
+  `REVOKE CONNECT` would not stop `main`'s server (it logs in as the table owner, a superuser in
+  Compose). AI-proposed; listed for the owner. No code, migration or test changed.
+- Checked against the PostgreSQL documentation (versions 16, 18 and current): `ALLOW_CONNECTIONS`
+  ("no one can connect", existing sessions stay until ended), `CONNECTION LIMIT` (not enforced for
+  superusers), `CREATE DATABASE … TEMPLATE` (fails while the source has other sessions; does not copy
+  database-level grants or settings), rename and `pg_terminate_backend` rights, `pg_hba.conf` (needs
+  file access and a reload; not used).
+- **Not rehearsed:** no PostgreSQL was available offline on this machine for this round.
+
+### 2026-12-23 · Review fixes for #14, round 3: foreign holds, review keys, one upgrade procedure
+
+Review findings (High): (1) approving a held payment posted it without checking that its recorded
+caller owns the source; a hold imported from before screening could debit another owner. (2) A review
+key, like a reversal key, had no record after purge. (3) The cutover text was not one procedure and
+did not stop every writer.
+
+- `TransferService.review` checks ownership before an approval posts; otherwise
+  `HoldSourceNotOwnedException` → 422 `INVALID_ACCOUNT_COMBINATION`, the payment stays held, and a
+  decline still works. AI-proposed: refuse and keep the hold rather than decline it automatically.
+- Review keys: #13's purge keeps every snapshot outside `PURGEABLE`, so nothing changes in code here.
+- README "Upgrading a database that has data" is now one procedure from `main` to this build: stop
+  every writer and check `pg_stat_activity`, record a write fingerprint, back up, create the role,
+  `migrate`, `check-invariants` (new command), restore only if the fingerprint is unchanged, then start
+  this build without traffic and check readiness. Fix forward after that.
+- **Verified here** (integration, local PostgreSQL 16.16): `FraudUpgradeSpec` foreign hold (without the
+  check the approval is 200 and bob loses 300); `FraudApiSpec` review key across purge (without #13's
+  purge filter the approval after purge is 200); `MaintenanceCommandsSpec` `check-invariants`.
+
+### 2026-12-23 · Review fixes for #14, round 2: held payments, cutover, contract
+
+Review findings: (High) V10 still failed on a schema-valid V9 database holding a `REVIEW_REQUIRED`
+payment (V5 allows one; V10 marked it `UNSCREENED` and then required `REVIEW` for that status);
+(Medium) the cutover was undocumented: a pre-V10 server's transfers fail with `23502` once V10 runs;
+(Low) the review POST missed 411/413 in `openapi.yaml`, and a comment credited `payments_one_per_key`
+to V8 (V5 created it).
+
+- A held payment from before screening stays `REVIEW_REQUIRED` and becomes `UNSCREENED` like every
+  other old row. `payments_review_was_screened_review` now reads "held means screened REVIEW, or older
+  than screening". No screening evidence is made up, no money moves at upgrade, and an operator
+  settles it with the existing review endpoint (approval re-checks funds; events say `UNSCREENED`).
+  New rows still cannot claim `UNSCREENED` (insert trigger). AI-proposed; listed for the owner.
+- README "Upgrading a database that has data": drain old writers, back up, `migrate`, start the V10
+  build; V10 is forward-only, and going back means the pre-V10 backup.
+- `openapi.yaml` lists 411 and 413 on `POST /v1/admin/reviews/{transferId}`; comment fixed.
+- **Verified here** (local PostgreSQL 16.16): new `FraudUpgradeSpec` feature: a V9 database with two
+  held payments migrates; both stay held and `UNSCREENED`; as `payments_app` one approval posts
+  (balances 700/300) and one decline is `RISK_DECLINED`; events say `UNSCREENED`; `InvariantChecker`
+  clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
+  `OpenApiContractSpec` (3) pass.
+
+### 2026-12-23 · Review fixes for #14: populated upgrade and review grants
+
+Rebased on #16. The migration is now V10 and the ADR is 0013 (0011 is #15's runtime role, 0012 is
+#16's transport). The expiry check before screening (#13) is kept: `create` still answers a purged
+key with 409 before the rules or Redis are consulted, and the `payments_one_per_key` backstop moved
+into `store()`.
+
+- **High:** V10 added three NOT NULL columns with no default or backfill, so one existing payment
+  failed the migration. V10 now adds them nullable, marks older payments `UNSCREENED` (ruleset
+  `none`, no reasons), then sets NOT NULL. A trigger refuses an INSERT that claims `UNSCREENED`, so
+  new payments must carry a real decision. `TransferService` treats a stored `UNSCREENED` as "no
+  decision": reversing an older payment works and its event says `fraudOutcome: UNSCREENED` with a
+  null ruleset. AI-proposed: an explicit marker value rather than leaving the columns nullable.
+- **High (on integration):** review updates `decline_reason` and `journal_entry_id`, which #15's V7
+  did not grant. V10 grants both to `payments_app`. `FraudApiSpec` now runs as `payments_app` (it
+  asserts so), so its approve, decline and approve-without-funds features cover both decisions
+  under the runtime role.
+- **Verified here:** `./gradlew test` → 218 run / 0 failed. Against a local PostgreSQL 18.7: #14's
+  original V10 on a V9 database with payments failed (`column "fraud_ruleset" … contains null
+  values`); the new V10 migrated it, both old rows became `UNSCREENED`, an `UNSCREENED` insert and an
+  insert without a decision were refused, and `payments_app` could update the two review columns but
+  not `fraud_outcome`. With #14's original V10, that `payments_app` update was refused (`permission
+  denied for table payments`). Through `App.start` as `payments_app`: the old POSTED payment
+  reversed (201, event `UNSCREENED`), two new transfers went to REVIEW with Redis down, one approve
+  (POSTED) and one decline (RISK_DECLINED) succeeded, and `InvariantChecker` reported nothing.
+- **IMPLEMENTED, runs in CI:** `FraudUpgradeSpec` (new) and the `FraudApiSpec` review features as
+  `payments_app` (they need the Testcontainers database, so they were not run here).
 
 ### 2026-12-23 · Review fixes for #16: lost handoff and a real delivery path
 
@@ -312,6 +442,27 @@ and a duplicate of that transfer replays.
 - **Green:** `./gradlew integrationTest --tests '*PoolExhaustionApiSpec' --tests '*ErrorResponsesApiSpec'`
   → `PoolExhaustionApiSpec` passed; `ErrorResponsesApiSpec` 3 passed (unknown routes still 404, an
   unexpected SQL error still 500 with a correlation id). BUILD SUCCESSFUL in 10 s.
+
+### 2026-12-08 · Phase 4: fraud rules and Redis velocity (issue #7)
+
+Ruleset `v1` screens each transfer after the idempotency key is held and before any account lock.
+`APPROVE`, `REVIEW` and `DECLINE` are stored on the payment with the reason codes (`V10`). The most
+severe outcome wins. REVIEW and a risk DECLINE write a payment and an outbox event and no journal
+entry. `POST /v1/admin/reviews/{id}` approves (re-checking funds) or declines. Velocity is one Lua
+script: window `(now−w, now]`, member `SHA-256(caller, key)`, `ZADD NX`. ADR 0013 records D5
+(Redis down → at least REVIEW, readiness stays open) and D6 (distinct attempts, including declines).
+Default thresholds sit above any legal transfer amount, so existing outcomes do not change until
+they are lowered. `docs/fraud-rules.md` describes the rules and what a later learned model would
+have to keep separate.
+
+**Verified here:**
+- `FraudRulesSpec`: 5 passed.
+- `AppConfigSpec`: passed (config still redacts the database password).
+- `RedisVelocitySpec`: 4 passed (excluded edge, included edge, same key once, 32 concurrent attempts).
+- `FraudApiSpec`: 6 passed (review, risk decline, approve + replay, decline and uncovered approve, auth and 404, logs).
+- `FraudOutageSpec`: 1 passed (Redis stopped → REVIEW, no journal entry, ready stays 200).
+- Regression: `OpenApiContractSpec`, `TransferApiSpec`, `TransferAtomicitySpec`, `TransferConcurrencySpec`, `ReversalApiSpec` passed.
+- `LedgerModelSpec`: 50 seeds × 200 operations, plus the coverage feature, passed (BUILD SUCCESSFUL in 37s).
 
 ### 2026-11-04 · MIT license (student's decision)
 
@@ -834,8 +985,8 @@ own rationale.
 | D2 | Idempotency protocol | 0007 | Claude | Single transaction | **Student, 2026-10-29: single transaction** | *(pending: explain-back)* |
 | D3 | Concurrency control | 0006 | Claude | READ COMMITTED + ordered `FOR NO KEY UPDATE` | **Student, 2026-10-29: ordered row locks** | *(pending: explain-back)* |
 | D4 | Decline over HTTP | 0009 | Claude | 201 + `status=DECLINED` | **Student, 2026-10-30: 201 + DECLINED** | *(pending: explain-back)* |
-| D5 | Redis outage | — | Claude | Non-gating readiness (implemented provisionally); route to REVIEW | — | |
-| D6 | Velocity counts | — | Claude | Distinct attempts per (caller, key) | — | |
+| D5 | Redis outage | 0013 | DESIGN §15 | Non-gating readiness; route velocity-dependent decisions to REVIEW | Recorded with Phase 4, 2026-12-08 | See ADR 0013. Owner confirmation still open. |
+| D6 | Velocity counts | 0013 | DESIGN §15 | Distinct attempts per (caller, key), including declines | Recorded with Phase 4, 2026-12-08 | See ADR 0013. Owner confirmation still open. |
 | D7 | Reversal of spent funds | 0010 | Claude | Decline; operator-only; reversals may post to FROZEN (not CLOSED) accounts | **Student, 2026-11-03: decline; FROZEN allowed** | *(pending: explain-back)* |
 | D8 | Posting sign convention | 0005 | Claude | Signed amounts, credit positive | **Student, 2026-10-29: signed amounts** | "Signed amounts directly express balance changes and make the balancing rule simple: all postings for an entry must sum to zero. A separate DEBIT/CREDIT column would require translating that direction into a sign when calculating balances." (2026-11-03) |
 | D9 | Auth timing | 0008 | Claude | Minimal API-key auth in Phase 2 | **Student, 2026-10-29: minimal auth in Phase 2** | *(pending: explain-back)* |

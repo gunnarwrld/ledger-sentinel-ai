@@ -4,6 +4,7 @@ import com.zaxxer.hikari.HikariDataSource
 import io.paymentslab.platform.DbRoles
 import io.paymentslab.platform.Migrations
 import java.sql.DriverManager
+import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
 
 /**
@@ -16,6 +17,7 @@ final class TestDatabases {
 
     private static final String TEMPLATE = "payments_template"
     private static final PostgreSQLContainer POSTGRES = TestContainers.postgres()
+    private static final GenericContainer REDIS = TestContainers.redis()
     private static boolean templateReady // guarded by the class lock
 
     private TestDatabases() {}
@@ -30,6 +32,14 @@ final class TestDatabases {
     static synchronized TestDatabase createEmpty() {
         start()
         newDatabase("")
+    }
+
+    /** One Redis for the JVM. Attempt keys are per source account, so specs do not share counters. */
+    static synchronized String redisUrl() {
+        if (!REDIS.isRunning()) {
+            REDIS.start()
+        }
+        "redis://${REDIS.host}:${REDIS.getMappedPort(TestContainers.REDIS_PORT)}"
     }
 
     static synchronized void drop(String name) {
