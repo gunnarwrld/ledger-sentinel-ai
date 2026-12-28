@@ -1,6 +1,7 @@
 package io.paymentslab.app;
 
 import io.paymentslab.api.HttpApi;
+import io.paymentslab.outbox.OutboxWorker;
 import io.paymentslab.platform.AppConfig;
 import io.paymentslab.platform.Database;
 import io.paymentslab.platform.FaultInjector;
@@ -15,11 +16,13 @@ public final class App implements AutoCloseable {
     private final Database database;
     private final RedisPinger redis;
     private final HttpApi api;
+    private final OutboxWorker outbox;
 
-    private App(Database database, RedisPinger redis, HttpApi api) {
+    private App(Database database, RedisPinger redis, HttpApi api, OutboxWorker outbox) {
         this.database = database;
         this.redis = redis;
         this.api = api;
+        this.outbox = outbox;
     }
 
     public static App start(AppConfig config) {
@@ -38,7 +41,9 @@ public final class App implements AutoCloseable {
             HttpApi api = new HttpApi(config.httpBindAddress(), config.httpPort(),
                     new HealthService(database.dsl(), redis, dbUser), database.dsl(), faults, dbUser);
             api.start();
-            return new App(database, redis, api);
+            // Delivers committed outbox events (ADR 0012). Started after the privilege check.
+            OutboxWorker outbox = config.outboxRelayEnabled() ? new OutboxWorker(database.dsl(), dbUser::isOpen).start() : null;
+            return new App(database, redis, api, outbox);
         } catch (RuntimeException e) {
             redis.close();
             database.close();
@@ -59,6 +64,9 @@ public final class App implements AutoCloseable {
     @Override
     public void close() {
         api.stop();
+        if (outbox != null) {
+            outbox.close();
+        }
         redis.close();
         database.close();
     }

@@ -148,4 +148,21 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | Owner configured while PostgreSQL is down: liveness 200; after recovery readiness and every `/v1` request stay 503 and nothing is stored. `payments_app` in the same sequence is served (control) | `RuntimeRoleSpec` | integration | IMPLEMENTED (runs in CI) |
 | A non-superuser login that serves before migrating stays pending while `journal_entries` is missing, and is refused once its own migration makes it the owner | `RuntimeRoleSpec` | integration | VERIFIED (local PostgreSQL 16) |
 
-Phases 3–6 are listed in DESIGN §12 and get rows here when each phase starts.
+## Phase 3 (implemented)
+
+Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is end-to-end exactly-once.
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| D10: in-process queue behind `OutboxTransport` (ADR 0012) | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
+| Backoff: `2^attempts` seconds, cap 5 minutes, ±20% jitter | `OutboxBackoffSpec` | unit | VERIFIED |
+| SKIP LOCKED batch, exponential backoff, DEAD after 8 attempts; backlog, age and dead count logged | `OutboxRelaySpec` | integration | VERIFIED |
+| Consumer: `processed_events` with `ON CONFLICT DO NOTHING` in the same transaction as `consumer_effects`; redelivery does not repeat the effect | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
+| I12: a POSTED payment whose entry moved a different amount is reported; a matching payment is not | `InvariantCheckerSpec` | integration | VERIFIED |
+| C1–C5 in-process, and the same points under `kill -9` (`scripts/outbox-crash.sh`); after recovery every committed payment has ≥ 1 delivery and exactly one effect | `OutboxCrashSpec` | integration | VERIFIED |
+| C6 under `kill -9`: an event marked PUBLISHED but never polled is redelivered once after restart, by the recovery and by a restarted `OutboxWorker` | `OutboxCrashSpec` | integration | IMPLEMENTED (runs in CI) |
+| `serve`'s worker (`App.start` with the outbox on, as `payments_app`) publishes and applies a posted transfer's event once | `OutboxDeliveryApiSpec` | integration | VERIFIED (local PostgreSQL 16; waits for the effect and PUBLISHED together) |
+| A full in-process queue leaves the rest of the batch `PENDING` with no attempt counted; after five failed consumptions the live worker holds no lease and nothing queued, and recovery applies the event once | `OutboxRelaySpec`, `InProcessOutboxQueueSpec` | integration, unit | VERIFIED (local PostgreSQL 16) |
+| `OUTBOX_RELAY_ENABLED` is on unless it is the word `false` | `AppConfigSpec` | unit | VERIFIED |
+
+Phases 4–6 are listed in DESIGN §12 and get rows here when each phase starts.

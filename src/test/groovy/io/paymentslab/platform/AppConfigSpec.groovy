@@ -94,6 +94,17 @@ class AppConfigSpec extends Specification {
         !AppConfig.fromEnv([:]).allowPrivilegedDbUser()
     }
 
+    def "OUTBOX_RELAY_ENABLED is on unless it is the word false; the 10-argument constructor leaves it off"() {
+        expect:
+        AppConfig.fromEnv([:]).outboxRelayEnabled()
+        AppConfig.fromEnv([OUTBOX_RELAY_ENABLED: "true"]).outboxRelayEnabled()
+        AppConfig.fromEnv([OUTBOX_RELAY_ENABLED: " "]).outboxRelayEnabled()
+        !AppConfig.fromEnv([OUTBOX_RELAY_ENABLED: "false"]).outboxRelayEnabled()
+        !AppConfig.fromEnv([OUTBOX_RELAY_ENABLED: "FALSE"]).outboxRelayEnabled()
+        !new AppConfig("127.0.0.1", 0, "jdbc:x", "u", "p", 1, "redis://x", "u", "p", false).outboxRelayEnabled()
+        AppConfig.fromEnv([:]).toString().contains("outboxRelayEnabled=true")
+    }
+
     def "toString never reveals the database password"() {
         when:
         def text = AppConfig.fromEnv([DB_PASSWORD: "s3cret-value", DB_MIGRATION_PASSWORD: "owner-secret"]).toString()

@@ -17,7 +17,16 @@ public record AppConfig(
         String redisUrl,
         String dbMigrationUser,
         String dbMigrationPassword,
-        boolean allowPrivilegedDbUser) {
+        boolean allowPrivilegedDbUser,
+        boolean outboxRelayEnabled) {
+
+    /** Without the outbox worker (specs that inspect PENDING rows, tools). */
+    public AppConfig(String httpBindAddress, int httpPort, String dbUrl, String dbUser, String dbPassword,
+                     int dbPoolSize, String redisUrl, String dbMigrationUser, String dbMigrationPassword,
+                     boolean allowPrivilegedDbUser) {
+        this(httpBindAddress, httpPort, dbUrl, dbUser, dbPassword, dbPoolSize, redisUrl, dbMigrationUser,
+                dbMigrationPassword, allowPrivilegedDbUser, false);
+    }
 
     public static AppConfig fromEnv(Map<String, String> env) {
         String dbUser = stringVar(env, "DB_USER", DbRoles.APP);
@@ -35,7 +44,9 @@ public record AppConfig(
                 // migrate and create-caller. Falls back to the runtime user when unset.
                 stringVar(env, "DB_MIGRATION_USER", dbUser),
                 stringVar(env, "DB_MIGRATION_PASSWORD", dbPassword),
-                booleanVar(env, "ALLOW_PRIVILEGED_DB_USER"));
+                booleanVar(env, "ALLOW_PRIVILEGED_DB_USER"),
+                // serve delivers outbox events (ADR 0012) unless this is exactly "false".
+                !"false".equalsIgnoreCase(stringVar(env, "OUTBOX_RELAY_ENABLED", "true")));
     }
 
     private static String stringVar(Map<String, String> env, String name, String defaultValue) {
@@ -67,7 +78,8 @@ public record AppConfig(
     /** Records print every component by default; never let a password reach a log line. */
     @Override
     public String toString() {
-        return "AppConfig[httpBindAddress=%s, httpPort=%d, dbUrl=%s, dbUser=%s, dbPassword=***, dbPoolSize=%d, redisUrl=%s, dbMigrationUser=%s, dbMigrationPassword=***, allowPrivilegedDbUser=%s]"
-                .formatted(httpBindAddress, httpPort, dbUrl, dbUser, dbPoolSize, redisUrl, dbMigrationUser, allowPrivilegedDbUser);
+        return "AppConfig[httpBindAddress=%s, httpPort=%d, dbUrl=%s, dbUser=%s, dbPassword=***, dbPoolSize=%d, redisUrl=%s, dbMigrationUser=%s, dbMigrationPassword=***, allowPrivilegedDbUser=%s, outboxRelayEnabled=%s]"
+                .formatted(httpBindAddress, httpPort, dbUrl, dbUser, dbPoolSize, redisUrl, dbMigrationUser, allowPrivilegedDbUser,
+                        outboxRelayEnabled);
     }
 }

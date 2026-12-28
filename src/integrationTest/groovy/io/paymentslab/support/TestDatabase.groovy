@@ -49,6 +49,12 @@ final class TestDatabase implements AutoCloseable {
                 username, password, allowPrivileged)
     }
 
+    /** Like {@link #appConfig}, with the outbox worker that {@code serve} runs by default (ADR 0012). */
+    AppConfig appConfigWithOutbox() {
+        new AppConfig("127.0.0.1", 0, jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, 4, UNUSED_REDIS,
+                username, password, false, true)
+    }
+
     /** {@link #appConfig} and {@link #ownerAppConfig} through another JDBC URL (for example a {@link TcpRelay}). */
     AppConfig appConfigVia(String url) {
         new AppConfig("127.0.0.1", 0, url, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD, 4, UNUSED_REDIS,
