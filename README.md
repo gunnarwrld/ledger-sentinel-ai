@@ -7,7 +7,7 @@ Ledger Sentinel is a Java 21 backend for internal account-to-account transfers o
 [![CI](https://github.com/gunnarwrld/ledger-sentinel-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/gunnarwrld/ledger-sentinel-ai/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Status:** Phases 1 and 2 of 6 are built and verified: the ledger core, API keys, account reads, account opening and fundings, transfers, operator reversals and model-based runs. Phases 3 to 6 are planned and not built: the outbox relay and crash demos, deterministic fraud screening, operations and security hardening, and benchmarks with local Kubernetes. Nothing here uses AI or machine learning yet; the planned fraud rules are deterministic. It runs locally only; there is no hosted demo. [PROGRESS.md](PROGRESS.md) has the evidence for each phase and records who wrote and decided what.
+> **Status:** Phases 1 to 4 of 6 are built and verified: the ledger core, API keys, account opening and fundings, transfers, operator reversals and model-based runs, the outbox relay with crash demos, and deterministic fraud rules with operator review. Two parts of Phase 5 are in as well: a restricted runtime database role, and request size limits. The rest of Phase 5 (metrics, audit trail, hardening) and Phase 6 (benchmarks, local Kubernetes) is planned and not built. Nothing here uses AI or machine learning; the fraud rules are deterministic. It runs locally only; there is no hosted demo. [PROGRESS.md](PROGRESS.md) has the evidence for each phase and records who wrote and decided what.
 
 ## Highlights
 
@@ -16,6 +16,8 @@ Ledger Sentinel is a Java 21 backend for internal account-to-account transfers o
 - **Opposite-direction transfers do not deadlock.** Accounts are locked in one ordered statement ([ADR 0006](docs/adr/0006-row-locks-in-account-order.md)). `TransferConcurrencySpec` runs 100 transfers in opposite directions and all post; `LedgerServiceSpec` checks the same at service level.
 - **The journal is append-only and always balanced.** PostgreSQL rejects unbalanced entries at commit and rejects UPDATE, DELETE and TRUNCATE of ledger history. Corrections are reversal entries that mirror the original exactly. `LedgerGuardsSpec`, `InvariantCheckerSpec` and `ReversalApiSpec` cover this.
 - **A crash before commit leaves nothing behind.** A fault injected after every write, before commit, leaves no payment, entry, balance change, outbox event or stored key, and the same key then posts once (`TransferAtomicitySpec`).
+- **Events survive a crash.** Each transfer writes its event in the same transaction as the payment. A relay publishes those rows at least once and the consumer applies each event once; this is at-least-once delivery, not exactly-once. `scripts/outbox-crash.sh` kills the process at five points, and `OutboxCrashSpec` runs it ([ADR 0012](docs/adr/0012-in-process-outbox-transport.md)).
+- **Fraud rules decide before money moves.** Each transfer is approved, held for review or declined, and the decision and reason codes are stored on the payment. If Redis is down, the transfer is held for an operator instead of waved through (`FraudApiSpec`, `FraudOutageSpec`, [ADR 0013](docs/adr/0013-redis-outage-routes-velocity-to-review.md)). The default thresholds sit above any legal amount, so nothing is held for its amount until you lower them.
 - **The API agrees with an independent model.** `LedgerModelSpec` runs 50 seeds × 200 random operations through the real API and checks every answer, then the balances and invariants, against an in-memory model. It caught each of three injected bugs; at the time, two of them were caught by no other spec.
 - **The contract cannot drift silently.** `OpenApiContractSpec` fails when the registered routes and [openapi.yaml](docs/api/openapi.yaml) differ, and account, statement, funding, transfer and error bodies are checked against its schemas. Health responses are not.
 
@@ -28,21 +30,23 @@ flowchart LR
         HTTP["Spark HTTP on Jetty<br/>/v1 auth filter, problem+json"]
         IDEM["Idempotency + TxRunner<br/>one transaction per request"]
         SVC["TransferService<br/>FundingService, AccountOpening"]
+        FRAUD["Fraud rules<br/>approve, review, decline"]
         LEDGER["LedgerService<br/>ordered row locks, signed postings"]
         OUTW["OutboxWriter"]
+        RELAY["Outbox relay and consumer<br/>in-process queue"]
         HEALTH["HealthService"]
     end
     PG[("PostgreSQL 18<br/>accounts, journal, payments,<br/>idempotency keys, outbox")]
-    REDIS[("Redis 8<br/>health check only today")]
-    RELAY["Outbox relay<br/>(Phase 3, planned)"]
+    REDIS[("Redis 8<br/>velocity counter, advisory")]
 
     CLIENT --> HTTP
     HTTP --> IDEM --> SVC --> LEDGER --> PG
+    SVC --> FRAUD -.->|velocity| REDIS
     SVC --> OUTW --> PG
     HTTP --> HEALTH
     HEALTH --> PG
     HEALTH -.->|advisory| REDIS
-    PG -.-> RELAY
+    PG --> RELAY --> PG
 ```
 
 PostgreSQL is the only source of truth. Money is `long` minor units with checked arithmetic, and only EUR is accepted. Schema changes are Flyway migrations, and jOOQ classes are generated from a real PostgreSQL at build time ([ADR 0002](docs/adr/0002-jooq-codegen-from-real-postgres.md)).
@@ -53,7 +57,9 @@ PostgreSQL is the only source of truth. Money is `long` minor units with checked
 | [docs/api/openapi.yaml](docs/api/openapi.yaml) | API contract (implemented and planned operations) |
 | [docs/threat-model.md](docs/threat-model.md) | Assets, trust boundaries, STRIDE threats with status |
 | [docs/test-matrix.md](docs/test-matrix.md) | Requirement → spec → verified or planned |
-| [docs/adr/](docs/adr/) | Architecture decision records 0001 to 0010 |
+| [docs/adr/](docs/adr/) | Architecture decision records 0001 to 0013 |
+| [docs/fraud-rules.md](docs/fraud-rules.md) | Fraud rules, reason codes and operator review |
+| [docs/operations.md](docs/operations.md) | Database roles, idempotency purge and upgrading a database that has data |
 | [PROGRESS.md](PROGRESS.md) | Status, evidence, known gaps, authorship log |
 
 ## Quick start
@@ -65,12 +71,17 @@ export JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
 git clone https://github.com/gunnarwrld/ledger-sentinel-ai.git
 cd ledger-sentinel-ai
 docker compose up -d --wait      # PostgreSQL on 127.0.0.1:55432, Redis on 127.0.0.1:56379
+
+# Migrations run as the owner of the tables; the server connects as the restricted payments_app role
+export DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only
 ./gradlew run --args=migrate     # apply the Flyway migrations
 ./gradlew run                    # serve on http://127.0.0.1:8080
 curl -s localhost:8080/health/ready
 ```
 
-Every `/v1` route needs an API key. Create a synthetic caller; the command prints its key once on stdout and stores only a SHA-256 hash. Logs go to stderr, so don't run it where stdout is collected as logs.
+If your Compose volume is older than the `payments_app` role, create the role first ([operations](docs/operations.md#database-roles)).
+
+Every `/v1` route needs an API key. In a second terminal with the same two `DB_MIGRATION_*` variables, create a synthetic caller; the command prints its key once on stdout and stores only a SHA-256 hash. Logs go to stderr, so don't run it where stdout is collected as logs.
 
 ```bash
 ./gradlew -q run --args="create-caller --role CUSTOMER --name alice"
@@ -84,7 +95,9 @@ curl -s -H "Authorization: Bearer $API_KEY" -H "Idempotency-Key: $(uuidgen)" \
 curl -s -H "Authorization: Bearer $API_KEY" localhost:8080/v1/accounts/$ACCOUNT_ID
 ```
 
-An operator (`--role OPERATOR`) funds an account with `POST /v1/admin/fundings` and `{"accountId": "…", "amountMinor": 2500, "currency": "EUR"}`. The owner moves money with `POST /v1/transfers` and `{"sourceAccountId": "…", "destinationAccountId": "…", "amountMinor": 1000, "currency": "EUR"}`. A refusal for lack of funds is `201` with `"status": "DECLINED"` ([ADR 0009](docs/adr/0009-business-declines-are-201-declined.md)). An operator reverses a posted transfer with `POST /v1/transfers/{transferId}/reversal`.
+An operator (`--role OPERATOR`) funds an account with `POST /v1/admin/fundings` and `{"accountId": "…", "amountMinor": 2500, "currency": "EUR"}`. The owner moves money with `POST /v1/transfers` and `{"sourceAccountId": "…", "destinationAccountId": "…", "amountMinor": 1000, "currency": "EUR"}`. A refusal for lack of funds is `201` with `"status": "DECLINED"` ([ADR 0009](docs/adr/0009-business-declines-are-201-declined.md)). An operator reverses a posted transfer with `POST /v1/transfers/{transferId}/reversal`, and approves or declines a held one with `POST /v1/admin/reviews/{transferId}`.
+
+Stored responses are kept for 7 days. Deleting expired ones is a separate command that is off by default ([operations](docs/operations.md#idempotency-purge)).
 
 Configuration comes from environment variables; blank means unset. The defaults match Compose and are for local use only.
 
@@ -93,9 +106,17 @@ Configuration comes from environment variables; blank means unset. The defaults 
 | `HTTP_BIND_ADDRESS` | `127.0.0.1` | Set `0.0.0.0` inside containers |
 | `HTTP_PORT` | `8080` | `0` picks a free port |
 | `DB_URL` | `jdbc:postgresql://localhost:55432/payments` | |
-| `DB_USER` / `DB_PASSWORD` | `payments` / local-only value | Never logged |
+| `DB_USER` / `DB_PASSWORD` | `payments_app` / `payments-app-local-only` | Runtime connection. Never logged |
+| `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD` | same as `DB_USER` / `DB_PASSWORD` | `migrate`, `check-invariants` and `create-caller`. For Compose, `payments` and the Compose password |
+| `ALLOW_PRIVILEGED_DB_USER` | `false` | `serve` refuses a superuser or the owner of `journal_entries` unless this is `true` |
 | `DB_POOL_SIZE` | `10` | 1–100 |
 | `REDIS_URL` | `redis://localhost:56379` | |
+| `OUTBOX_RELAY_ENABLED` | `true` | `false` turns the relay and consumer off |
+| `FRAUD_*` | never trigger on a legal amount | Thresholds for the rules in [docs/fraud-rules.md](docs/fraud-rules.md) |
+
+## Upgrading a database that has data
+
+Don't run `migrate` directly on a database from schema V6 or older that holds data you want to keep: servers from before this version cannot write correctly to the new schema. Stop every writer and follow [the upgrade procedure](docs/operations.md#upgrading-a-database-that-has-data).
 
 ## Tests and CI
 
@@ -107,7 +128,7 @@ CI runs on every push to `main` and on every pull request, on `ubuntu-latest` wi
 ./gradlew build              # both, through check
 ```
 
-The CI run on `main` at 3eef35c passed 546 specs: 198 unit and 348 integration, none failed or skipped. To replay one model seed exactly, or to try new random seeds:
+The CI run of `main` at 4f82447 passed 650 specs: 221 unit and 429 integration, none failed or skipped. To replay one model seed exactly, or to try new random seeds:
 
 ```bash
 ./gradlew integrationTest --tests '*LedgerModelSpec' -PmodelSeeds=17
@@ -119,10 +140,9 @@ The CI run on `main` at 3eef35c passed 546 specs: 198 unit and 348 integration, 
 ## Limits
 
 - Synthetic accounts and transactions only. Only EUR is supported.
-- Redis is only pinged by the readiness check. Fraud velocity on Redis is planned for Phase 4.
-- Transfers write events to an outbox table, but nothing publishes them yet (Phase 3).
-- There is no fraud screening; transfers either post or are declined by ledger rules.
-- Authentication is a minimal API key per caller ([ADR 0008](docs/adr/0008-minimal-api-key-auth-in-phase-2.md)). Audit trail, request size limits, idempotency key purging and metrics are planned for Phase 5.
+- Outbox events go to an in-process queue, not to an external broker.
+- The fraud rules are simple thresholds and counters on synthetic data. No learned model is built.
+- Authentication is a minimal API key per caller ([ADR 0008](docs/adr/0008-minimal-api-key-auth-in-phase-2.md)). A fuller audit trail and metrics are planned for Phase 5.
 - There are no benchmarks yet; throughput is measured in Phase 6.
 - Statements don't return the transfer id of an entry yet. More gaps are listed under "Current known gaps" in [PROGRESS.md](PROGRESS.md).
 

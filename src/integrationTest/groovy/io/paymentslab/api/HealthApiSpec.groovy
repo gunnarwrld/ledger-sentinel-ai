@@ -2,6 +2,7 @@ package io.paymentslab.api
 
 import groovy.json.JsonSlurper
 import io.paymentslab.app.App
+import io.paymentslab.platform.Migrations
 import io.paymentslab.support.TestContainers
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -25,7 +26,10 @@ class HealthApiSpec extends Specification {
     def setup() {
         postgres.start()
         redis.start()
-        app = App.start(TestContainers.appConfig(postgres, redis))
+        def config = TestContainers.appConfig(postgres, redis)
+        // serve stays unready until the schema exists (ADR 0011), as after a real migrate step.
+        Migrations.flyway(postgres.jdbcUrl, postgres.username, postgres.password).migrate()
+        app = App.start(config)
     }
 
     def cleanup() {

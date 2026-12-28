@@ -16,6 +16,8 @@ services:
       # PostgreSQL 18 images keep data under /var/lib/postgresql/18/docker and declare the volume
       # at /var/lib/postgresql. A new major needs a new volume: data files are not compatible.
       - pg18data:/var/lib/postgresql
+      # Creates the runtime role. Init scripts run only when the data directory is empty.
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U payments -d payments"]
       interval: 2s

@@ -12,14 +12,18 @@ import java.util.UUID;
 /**
  * A journal entry about to be posted. The constructor enforces the rules that need no database:
  * a supported currency, at least two non-zero postings in that currency, each account at most
- * once, and a sum of exactly zero (I3, I5). The database checks the same rules again at commit.
+ * once, a sum of exactly zero (I3, I5), and the authenticated caller who posted it.
  */
-public record JournalEntryRequest(EntryKind kind, Currency currency, UUID reversesEntryId, List<Posting> postings) {
+public record JournalEntryRequest(
+        EntryKind kind, Currency currency, UUID reversesEntryId, List<Posting> postings, UUID actorId) {
 
     public JournalEntryRequest {
         Objects.requireNonNull(kind, "kind");
         SupportedCurrencies.require(currency);
         postings = List.copyOf(postings);
+        if (actorId == null) {
+            throw new InvalidEntryException("an entry names the caller who posted it");
+        }
         if ((kind == EntryKind.REVERSAL) != (reversesEntryId != null)) {
             throw new InvalidEntryException("a REVERSAL entry, and only a REVERSAL entry, names the entry it reverses");
         }
