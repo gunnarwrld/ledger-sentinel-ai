@@ -143,10 +143,11 @@ are for local use only.
 ## Upgrading a database that has data
 
 One procedure, from the version on `main` (schema V6) straight to this build. `migrate` applies every
-pending migration it bundles (V7 to V10), and older builds cannot write correctly across them: V10
-makes the fraud columns mandatory, so a build before V10 has its transfers refused (`23502`), while
-its fundings and reversals would still post. So no older build may run against the database after
-step 8, and no build in between is ever started.
+pending migration it bundles (V7 to V11) in one run, and older builds cannot write correctly across
+them: V10 makes the fraud columns mandatory (a build before V10 has its transfers refused, `23502`)
+and V11 requires an actor on every journal entry (a build before V11 has every posting refused,
+`23514`). So no older build may run against the database after step 8, and no build in between is
+ever started.
 
 The database (the one `DB_URL` names, `payments` below) is locked from step 2 until step 7 or 8:
 nobody can connect to it, so nothing can be written to it. `migrate` and `check-invariants` run on a
@@ -182,12 +183,19 @@ copy of the database.
 5. **Migrate the copy with this build,** as the owner of the tables (in Compose, `payments` and its
    password):
    `DB_URL=jdbc:postgresql://…/payments_upgrade DB_MIGRATION_USER=… DB_MIGRATION_PASSWORD=… ./gradlew run --args=migrate`
-   It logs the schema version; it must be 10. Old payments become `UNSCREENED` (ruleset `none`, no
-   reasons). A held `REVIEW_REQUIRED` payment stays held, with no screening evidence made up: an
-   operator approves it (approval re-checks the source's owner and its funds) or declines it with
-   `POST /v1/admin/reviews/{id}`.
+   It logs the schema version; it must be 11. What it does to existing rows:
+   - V8 records each funding and account opening from its snapshot, and lists by id the FUNDING
+     entries no snapshot names (written outside the API, never keyed).
+   - V10 marks old payments `UNSCREENED` (ruleset `none`, no reasons). A held `REVIEW_REQUIRED` payment
+     stays held, with no screening evidence made up: an operator approves it (approval re-checks the
+     source's owner and its funds) or declines it with `POST /v1/admin/reviews/{id}`.
+   - V11 first records any funding or opening that an older server left only in its snapshot, then
+     names the actor of old transfers and reversals from the payment row. Old fundings keep no actor
+     (their operator stays in `fundings`); V11 lists by id every entry left without one.
 6. **Check the copy** with the same three variables; it must print nothing and exit 0:
    `DB_URL=jdbc:postgresql://…/payments_upgrade DB_MIGRATION_USER=… DB_MIGRATION_PASSWORD=… ./gradlew run --args=check-invariants`
+   I11 and I9b exempt only the entries V8 and V11 listed, never an entry by its date; if a list is
+   missing they say so and exempt nothing.
 7. **Roll back if step 5 or 6 failed:** `DROP DATABASE payments_upgrade;` then
    `ALTER DATABASE payments ALLOW_CONNECTIONS true;` and start the old build. Nothing is restored and
    nothing is lost: nobody has been able to write to `payments` since step 2. Otherwise go on.
@@ -201,19 +209,19 @@ copy of the database.
    `GET /health/ready` must answer 200. Then start the others and send traffic.
 
 From step 8 on, fix forward only: never go back to `payments_before_upgrade` or the dump (they lack
-every write since) and never start an older build. Drop `payments_before_upgrade` once you no longer
+every write since) and never start an older build against the database (it cannot post, and the
+database does not let it post without an actor). Drop `payments_before_upgrade` once you no longer
 need it to compare. The dump is only for losing the server before step 8: `pg_restore` it into an
 empty database on the new server before any writer starts (nothing is locked there, so it connects
 as usual). Purge stays as it was; enable it only once every server runs this build.
 
 Rehearsed on a disposable local PostgreSQL 16 server, as a superuser, with synthetic data written by
-the `main` build: the full path from V6 to this build (schema 10), one rollback at step 7 and one
-session lost between the two renames of step 8. The commands were copied from this section; only the
-`…` placeholders were filled in. `PROGRESS.md` records the output. Not rehearsed: a role that is not
-a superuser, other PostgreSQL versions, a database of real size (how long the copy takes and how
-much disk it needs), servers behind a load balancer, and restoring the dump on another server. In an
-earlier run the data also had one FUNDING entry written outside the API: step 6 reported it under
-I11, and step 7 left `payments` as it was.
+the `main` build plus one FUNDING entry written outside the API (V8 listed it, and step 6 passed):
+the full path from V6 to this build (schema 11), one rollback at step 7 and one session lost between
+the two renames of step 8. The commands were copied from this section; only the `…` placeholders
+were filled in. `PROGRESS.md` records the output. Not rehearsed: a role that is not a superuser,
+other PostgreSQL versions, a database of real size (how long the copy takes and how much disk it
+needs), servers behind a load balancer, and restoring the dump on another server.
 
 ## License
 

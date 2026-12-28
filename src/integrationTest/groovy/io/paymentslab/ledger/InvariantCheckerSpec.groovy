@@ -1,6 +1,9 @@
 package io.paymentslab.ledger
 
+import static io.paymentslab.support.LedgerFixtures.caller
 import static io.paymentslab.support.LedgerFixtures.customerAccount
+
+import io.paymentslab.ledger.SystemAccounts
 
 import io.paymentslab.money.Money
 import io.paymentslab.money.TransferAmount
@@ -21,6 +24,7 @@ class InvariantCheckerSpec extends Specification {
     InvariantChecker invariants = new InvariantChecker()
     UUID alice = customerAccount(db.dsl)
     UUID bob = customerAccount(db.dsl)
+    UUID actor = caller(db.dsl)
 
     def cleanup() {
         db.close()
@@ -33,7 +37,7 @@ class InvariantCheckerSpec extends Specification {
 
     def "a ledger written by the service has no violations"() {
         given:
-        db.inTransaction { tx -> new FundingService(ledger).fund(tx, alice, TransferAmount.of(50_00, EUR)) }
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
         db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 20_00)) }
 
         expect:
@@ -42,7 +46,7 @@ class InvariantCheckerSpec extends Specification {
 
     def "reports a balance that no longer matches its postings (I7) and the broken total (I6)"() {
         given:
-        db.inTransaction { tx -> new FundingService(ledger).fund(tx, alice, TransferAmount.of(50_00, EUR)) }
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
 
         when:
         db.dsl.execute("UPDATE accounts SET balance_minor = balance_minor + 1 WHERE id = ?::uuid", alice)
@@ -61,7 +65,7 @@ class InvariantCheckerSpec extends Specification {
 
         when:
         db.inTransaction { tx ->
-            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            tx.execute("INSERT INTO journal_entries (id, kind, currency, actor_id) VALUES (?::uuid, 'FUNDING', 'EUR', ?::uuid)", entry, actor)
             tx.execute("INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor) VALUES (?::uuid, ?::uuid, 'EUR', 100)", entry, alice)
         }
         def found = invariants.check(db.dsl)
@@ -90,15 +94,35 @@ class InvariantCheckerSpec extends Specification {
         invariants.check(db.dsl).any { it.invariant() == "I9" && it.detail().contains("postings_append_only") }
     }
 
+    def "reports an entry posted after V11 without an actor (I9b)"() {
+        given:
+        db.dsl.execute("ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_actor_required")
+        def entry = UUID.randomUUID()
+
+        when:
+        db.inTransaction { tx ->
+            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
+                          VALUES (?::uuid, ?::uuid, 'EUR', -100), (?::uuid, ?::uuid, 'EUR', 100)""",
+                    entry, SystemAccounts.FUNDING, entry, alice)
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor - 100 WHERE id = ?::uuid", SystemAccounts.FUNDING)
+            tx.execute("UPDATE accounts SET balance_minor = balance_minor + 100 WHERE id = ?::uuid", alice)
+        }
+        def found = invariants.check(db.dsl)
+
+        then:
+        found.any { it.invariant() == "I9b" && it.detail().contains(entry.toString()) }
+    }
+
     def "reports a reversal that doesn't mirror the entry it reverses (I9)"() {
         given:
-        db.inTransaction { tx -> new FundingService(ledger).fund(tx, alice, TransferAmount.of(50_00, EUR)) }
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 20_00)) }.entryId()
         def wrong = UUID.randomUUID()
 
         when: "a balanced reversal for the wrong amount, written with plain SQL that keeps every balance consistent"
         db.inTransaction { tx ->
-            tx.execute("INSERT INTO journal_entries (id, kind, currency, reverses_id) VALUES (?::uuid, 'REVERSAL', 'EUR', ?::uuid)", wrong, original)
+            tx.execute("INSERT INTO journal_entries (id, kind, currency, reverses_id, actor_id) VALUES (?::uuid, 'REVERSAL', 'EUR', ?::uuid, ?::uuid)", wrong, original, actor)
             tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
                           VALUES (?::uuid, ?::uuid, 'EUR', -500), (?::uuid, ?::uuid, 'EUR', 500)""", wrong, bob, wrong, alice)
             tx.execute("UPDATE accounts SET balance_minor = balance_minor - 500 WHERE id = ?::uuid", bob)
@@ -115,7 +139,7 @@ class InvariantCheckerSpec extends Specification {
         given:
         def entry = UUID.randomUUID()
         db.inTransaction { tx ->
-            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            tx.execute("INSERT INTO journal_entries (id, kind, currency, actor_id) VALUES (?::uuid, 'FUNDING', 'EUR', ?::uuid)", entry, actor)
             tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
                     VALUES (?::uuid, ?::uuid, 'EUR', -100), (?::uuid, ?::uuid, 'EUR', 100)""",
                     entry, SystemAccounts.FUNDING, entry, alice)
@@ -129,7 +153,7 @@ class InvariantCheckerSpec extends Specification {
 
     def "reports a posted payment whose entry does not move exactly its amount (I12)"() {
         given:
-        db.inTransaction { tx -> new FundingService(ledger).fund(tx, alice, TransferAmount.of(50_00, EUR)) }
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
         def entry = db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 20_00)) }.entryId()
         def owner = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice)
         def payment = UUID.randomUUID()
@@ -150,9 +174,9 @@ class InvariantCheckerSpec extends Specification {
         found[0].detail().contains(payment.toString())
     }
 
-    private static JournalEntryRequest transfer(UUID from, UUID to, long minor) {
+    private JournalEntryRequest transfer(UUID from, UUID to, long minor) {
         new JournalEntryRequest(EntryKind.TRANSFER, EUR, null, [
                 new Posting(from, Money.of(-minor, EUR)),
-                new Posting(to, Money.of(minor, EUR))])
+                new Posting(to, Money.of(minor, EUR))], actor)
     }
 }

@@ -78,7 +78,7 @@ class FraudOutageSpec extends Specification {
 
     private UUID funded(long amount) {
         def account = LedgerFixtures.accountFor(db.dsl, alice.id)
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, account, TransferAmount.of(amount, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, LedgerFixtures.caller(db.dsl), account, TransferAmount.of(amount, EUR)) }
         account
     }
 

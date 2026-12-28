@@ -79,6 +79,33 @@ class FundingApiSpec extends Specification {
         recorded.get(2) == 250_00
     }
 
+    def "a funding records the operator on the journal entry, and that survives the idempotency purge"() {
+        given:
+        def account = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def key = UUID.randomUUID().toString()
+
+        when:
+        def response = api.post("/v1/admin/fundings", operator.bearer, key, funding(account, 75_00))
+        def funded = json(response)
+
+        then:
+        response.statusCode() == 201
+        actorOf(funded.journalEntryId) == operator.id
+
+        when: "the 7-day idempotency snapshot is gone"
+        db.dsl.execute("""
+                DELETE FROM idempotency_keys
+                WHERE caller_id = ?::uuid AND operation = 'funding.create' AND idempotency_key = ?""",
+                operator.id, key)
+
+        then: "the operator is still on the journal entry"
+        actorOf(funded.journalEntryId) == operator.id
+        db.dsl.fetchValue("""
+                SELECT id FROM journal_entries
+                WHERE actor_id = ?::uuid AND kind = 'FUNDING' AND id = ?::uuid""",
+                operator.id, funded.journalEntryId) != null
+    }
+
     def "a customer can't fund accounts: 403 FORBIDDEN, nothing posted"() {
         given:
         def before = entryCount()
@@ -152,5 +179,9 @@ class FundingApiSpec extends Specification {
 
     private long entryCount() {
         db.dsl.fetchValue("SELECT count(*) FROM journal_entries") as long
+    }
+
+    private UUID actorOf(Object journalEntryId) {
+        db.dsl.fetchValue("SELECT actor_id FROM journal_entries WHERE id = ?::uuid", journalEntryId.toString()) as UUID
     }
 }

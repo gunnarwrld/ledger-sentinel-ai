@@ -90,6 +90,7 @@ class ReversalApiSpec extends Specification {
         and: "the transfer reads back REVERSED, the operator is on record, and one more event waits in the outbox"
         json(api.get("/v1/transfers/$posted.id", alice.bearer)) == reversed
         reversedBy(posted.id) == operator.id
+        actorOf(sourceLines[0].journalEntryId) == operator.id
         outboxEventTypes(posted.id) == ["transfer.posted", "transfer.reversed"]
     }
 
@@ -405,7 +406,7 @@ class ReversalApiSpec extends Specification {
     }
 
     private void fund(UUID account, long amount) {
-        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, account, TransferAmount.of(amount, EUR)) }
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, account, TransferAmount.of(amount, EUR)) }
     }
 
     private void setStatus(UUID account, String status) {
@@ -422,6 +423,10 @@ class ReversalApiSpec extends Specification {
 
     private UUID reversedBy(Object transferId) {
         db.dsl.fetchValue("SELECT reversed_by FROM payments WHERE id = ?::uuid", transferId.toString()) as UUID
+    }
+
+    private UUID actorOf(Object journalEntryId) {
+        db.dsl.fetchValue("SELECT actor_id FROM journal_entries WHERE id = ?::uuid", journalEntryId.toString()) as UUID
     }
 
     /** REVERSAL entries that point at the transfer's entry. */

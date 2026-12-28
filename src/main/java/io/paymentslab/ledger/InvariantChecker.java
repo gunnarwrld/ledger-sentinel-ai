@@ -12,12 +12,25 @@ import org.jooq.Record;
  * into psql. Run after integration specs, property runs, load tests and crash demos. An empty
  * result means every check passed. I12 checks that a payment which moved money names an entry
  * that moves exactly its amount from its source to its destination.
+ *
+ * <p>I9b and I11 exempt only the entries their migrations recorded by id ({@code fundings_without_key},
+ * V8; {@code journal_entries_without_actor}, V11), never by date. If such a table is missing they
+ * exempt nothing and report it. {@code payments_app} cannot read those tables: run the checker as the
+ * migration user (the table owner), as the specs and {@code check-invariants} do.
  */
 public final class InvariantChecker {
 
     public record Violation(String invariant, String detail) {}
 
-    private record Check(String invariant, String description, String sql) {}
+    /**
+     * {@code evidence} names a table a migration filled with the exact entries a check exempts. When
+     * it is missing, the check runs {@code withoutEvidence} instead (no exemption) and says so.
+     */
+    private record Check(String invariant, String description, String sql, String evidence, String withoutEvidence) {
+        Check(String invariant, String description, String sql) {
+            this(invariant, description, sql, null, null);
+        }
+    }
 
     private static final List<Check> CHECKS = List.of(
             new Check("I5", "journal entry is not balanced", """
@@ -48,8 +61,21 @@ public final class InvariantChecker {
             new Check("I9", "append-only trigger missing or disabled", missingTriggers(
                     "journal_entries_append_only", "journal_entries_no_truncate",
                     "postings_append_only", "postings_no_truncate",
-                    "fundings_append_only", "fundings_no_truncate")),
+                    "fundings_append_only", "fundings_no_truncate",
+                    "fundings_without_key_append_only", "fundings_without_key_no_truncate",
+                    "journal_entries_without_actor_append_only", "journal_entries_without_actor_no_truncate")),
+            // Every funding has its fundings row (the key's permanent backstop): V8 built them from the
+            // snapshots, V11 from any an older server wrote later. The only exemption is the list V8
+            // recorded by id of FUNDING entries no snapshot named (written outside the API, never keyed).
             new Check("I11", "FUNDING entry without exactly one fundings row", """
+                    SELECT e.id::text
+                    FROM journal_entries e
+                    WHERE e.kind = 'FUNDING'
+                      AND (SELECT count(*) FROM fundings f WHERE f.journal_entry_id = e.id) <> 1
+                      AND NOT (
+                        NOT EXISTS (SELECT 1 FROM fundings f WHERE f.journal_entry_id = e.id)
+                        AND EXISTS (SELECT 1 FROM fundings_without_key x WHERE x.journal_entry_id = e.id))""",
+                    "fundings_without_key", """
                     SELECT e.id::text
                     FROM journal_entries e
                     WHERE e.kind = 'FUNDING'
@@ -87,16 +113,39 @@ public final class InvariantChecker {
                             WHERE d.journal_entry_id = p.journal_entry_id
                               AND d.account_id = p.dest_account_id
                               AND d.amount_minor = p.amount_minor
-                              AND d.currency = p.currency))"""));
+                              AND d.currency = p.currency))"""),
+            // The only entries allowed no actor are those V11 recorded by id (pre-V11 fundings, whose
+            // operator lived only in idempotency snapshots, and entries written outside the API).
+            new Check("I9b", "entry without an actor that V11 did not record", """
+                    SELECT e.id::text
+                    FROM journal_entries e
+                    WHERE e.actor_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM journal_entries_without_actor x WHERE x.journal_entry_id = e.id)""",
+                    "journal_entries_without_actor", """
+                    SELECT e.id::text FROM journal_entries e WHERE e.actor_id IS NULL"""),
+            new Check("I9b", "actor constraint missing", """
+                    SELECT 'journal_entries_actor_required'
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conname = 'journal_entries_actor_required' AND conrelid = 'journal_entries'::regclass)"""));
 
     public List<Violation> check(DSLContext db) {
         List<Violation> violations = new ArrayList<>();
         for (Check check : CHECKS) {
-            for (Record row : db.fetch(check.sql())) {
+            String sql = check.sql();
+            if (check.evidence() != null && !tableExists(db, check.evidence())) {
+                violations.add(new Violation(check.invariant(), "migration evidence missing: " + check.evidence()));
+                sql = check.withoutEvidence();
+            }
+            for (Record row : db.fetch(sql)) {
                 violations.add(new Violation(check.invariant(), check.description() + ": " + row.get(0)));
             }
         }
         return violations;
+    }
+
+    private static boolean tableExists(DSLContext db, String table) {
+        return Boolean.TRUE.equals(db.fetchValue("SELECT to_regclass(?) IS NOT NULL", "public." + table));
     }
 
     /** Selects each named trigger that doesn't exist or doesn't fire in normal operation. */

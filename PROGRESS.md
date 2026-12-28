@@ -93,8 +93,9 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - A reversal the receiver can't cover leaves no record anywhere (ADR 0010): tracking such cases needs a
   dispute or case record, not in scope.
 - Fundings record their operator, key, account and amount on an append-only `fundings` row (V8).
-  Reversals record theirs on the payment (`reversed_by`). Correlation ids and a fuller audit log are
-  still Phase 5 (T7).
+  Reversals record theirs on the payment (`reversed_by`). Every new journal entry records `actor_id`
+  (V11); FUNDING entries from before V11 stay NULL on the journal. A read-only operator query for
+  fundings by actor is follow-up. Correlation ids and a fuller audit log are still Phase 5 (T7).
 - Each entry costs three balance-trigger checks at commit (one per posting, one for the entry). Fine
   at this scale; measure in Phase 6.
 - The dev-only DB password default in `AppConfig` must become required outside local dev (Phase 5).
@@ -165,6 +166,7 @@ did not help. (2) `run` checked the gate once, so a batch could still delete aft
   account); with it the commit is refused and balance and accounts are unchanged. Two use new fault
   points: disable between batches → 1 deleted, 2 kept (3 deleted before the fix); disable during a
   batch is seen waiting on the lock (did not wait before the fix). All 11 features pass.
+
 ### 2026-12-23 · Review fixes for #16, round 2: no leaked leases, bounded queue
 
 Review findings: (Medium) each failed consumption left its lease in `InProcessOutboxQueue` for good,
@@ -285,6 +287,133 @@ to V8 (V5 created it).
   (balances 700/300) and one decline is `RISK_DECLINED`; events say `UNSCREENED`; `InvariantChecker`
   clean. With the old constraint the migration fails (`23514`). `FraudApiSpec` (6) and
   `OpenApiContractSpec` (3) pass.
+
+### 2026-12-24 · Review fixes for #21, round 5: superuser only, and the V11 upgrade rehearsed
+
+Review findings (Medium, README only): the same two as #14 round 5 (the terminate query and
+`CREATE ROLE` for an owner without superuser), and step 6 ran `check-invariants` without
+`DB_MIGRATION_USER` and `DB_MIGRATION_PASSWORD`, so it connected as `payments_app` and failed with
+`permission denied` on `fundings_without_key`, which would have rolled back a healthy upgrade.
+
+- README "Upgrading a database that has data" takes #14's round-5 text: every SQL step as a
+  superuser (decided by the review coordinator, not the owner; listed for the owner), the terminate
+  query filtered to client backends, the whole command with the three variables in steps 5 and 6,
+  the lost session between the two renames, `DB_URL` naming `payments` again in step 8. The V11
+  parts are as in round 4. The variable table lists `check-invariants` for the migration user.
+- **Rehearsed here**, the same way as #14 round 5 (local PostgreSQL 16, superuser `payments`, every
+  command taken from this README section by a script; `./gradlew run` for steps 5 and 6). The
+  synthetic data from `main` also had one FUNDING entry written outside the API (no snapshot).
+  - Pass 1 (rollback): the forgotten superuser session was ended, both checks passed, a superuser
+    could not connect; copy, `pg_dump` of the copy, `payments_app` created, `migrate` on the copy (V7
+    to V11, exit 0), `check-invariants` (exit 0: V8 listed the outside entry in
+    `fundings_without_key`). Step 7 left `payments` at schema 6 with the same counts; `main` served
+    and posted again.
+  - Pass 2 (switch): lock, copy, migrate and check again; the first rename, a new session (`\l` as
+    `psql -l`: `payments_before_upgrade` and `payments_upgrade`; `payments` "does not exist"), the
+    second rename. The new `payments` had the locked database's counts. This build as
+    `payments_app`: readiness 200, a transfer `POSTED`, a funding 201, `check-invariants` exit 0,
+    schema 11; `fundings_without_key` holds the one outside entry, `journal_entries_without_actor`
+    two entries, as many as the old fundings (one through the API, one outside it).
+  - Not rehearsed: a role that is not a superuser, other PostgreSQL versions, a database of real
+    size, servers behind a load balancer, restoring the dump on another server.
+
+### 2026-12-24 · Review fixes for #21, round 4: the same database lock
+
+Review finding (High): the same restore gap as #14 (no lock between the fingerprint check and
+`pg_restore`, and a fingerprint that could stay equal after writes).
+
+- README "Upgrading a database that has data" takes #14's round-4 procedure word for word: lock with
+  `ALLOW_CONNECTIONS false`, migrate and check a copy, roll back by opening the locked database again,
+  go forward by renaming the copy into place. Only the parts about V11 differ (the target version,
+  what V8, V10 and V11 do to existing rows, the I11 and I9b note, and why an older build cannot
+  post). AI-proposed. No code, migration or test changed.
+- The README no longer says the procedure was rehearsed: the rehearsal above (round 3) covered the
+  fingerprint and `pg_restore` procedure. **Not rehearsed:** no PostgreSQL was available offline on
+  this machine for this round.
+
+### 2026-12-23 · Review fixes for #21, round 3: evidence instead of dates, one upgrade procedure
+
+Review findings (High): (1) I11 exempted every FUNDING entry older than V8's install time and I9b
+every entry older than V11's, so a lost `fundings` row, a backdated entry, another session time zone
+(`installed_on` has no zone) or missing history went unseen. (2) A V7 writer's funding on V8 failed
+I11 forever while purge stayed off. (3) The rollback text offered a restore after traffic and a
+constraint-drop shortcut.
+
+- V8 (in #13) lists by id the FUNDING entries no snapshot names (`fundings_without_key`). V11 first
+  rebuilds the backstops of snapshots an older server left (as `enable-idempotency-purge` does), then
+  lists by id the entries left without an actor (`journal_entries_without_actor`). Both lists are
+  append-only. I11 and I9b exempt only those ids; if a list is missing they report it and exempt
+  nothing. I9b also reports a missing actor constraint. AI-proposed.
+- README: one procedure from `main` to this build (V7–V11 in one `migrate`); restore only while the
+  write fingerprint is unchanged; the constraint-drop shortcut is gone.
+- **Verified here** (integration, local PostgreSQL 16.16): `UpgradeEvidenceSpec`, six features (lost
+  matched row before and after V11, backdated entries, zones UTC−12/UTC+14 and deleted history rows,
+  missing evidence, a V7 writer's late funding). All six fail on the round-2 checker and V11.
+- **Rehearsed here** (local PostgreSQL 16.16, the `main` build and this build from `installDist`): a
+  V6 database written through `main`'s API (two accounts, a funding, two transfers, a reversal) plus a
+  funding written outside the API; README steps 1–5 (no other session, fingerprint, `pg_dump`, role,
+  `migrate` to 11, `check-invariants` exit 0, one id in each list as expected); a restore at step 6
+  (fingerprint unchanged, `pg_restore`, schema back at 6, the `main` build serves alice's balance 4000);
+  steps 1–7 again, this build ready (200) as `payments_app`, a transfer POSTED and a funding 201,
+  `check-invariants` exit 0, and the fingerprint moved, so step 6 would now refuse a restore.
+
+### 2026-12-23 · Review fixes for #21, round 2: purge fixtures on V11, I11 history, cutover
+
+Review findings: (High) four `IdempotencyPurgeSpec` cases failed in setup on V11 (actor-less journal
+inserts, 23514); (Medium) a pre-V11 build cannot post once V11 runs, and the cutover was not
+written down; (Medium) a FUNDING entry written outside the API before V8 (no snapshot) migrated into
+a permanent I11 violation; (Low) no test that an actor-less funding between V7 and V11 is not I9b;
+V11's comment on old fundings was stale.
+
+- The `fundings` guard fixture names its actor. The older-server feature now runs on a database
+  migrated to V8 only, writes with the V7 server's captured SQL as `payments_app`, then upgrades to
+  the latest version before this version's retry is refused; it ends with the whole invariant list.
+  Assertions are unchanged; two were added (balance 800, invariants clean).
+- I11 exempts a FUNDING entry that has no `fundings` row and was created before V8 was installed
+  (such an entry never had a key; its operator is unknown and its actor stays NULL). Every funding
+  since V8 still needs exactly one row. AI-proposed; listed for the owner.
+- README "Upgrading a database that has data": V11 cutover (drain, back up, migrate, start V11
+  builds), forward-only, and a stopgap for an unavoidable rollback (drop the actor constraint; I9b
+  lists what the old build posts).
+- **Verified here** (local PostgreSQL 16.16): `IdempotencyPurgeSpec` 11/11 (round 1 on V11: 4 failed in
+  setup); `JournalActorMigrationSpec` 2/2: a V6 database with an API funding (snapshot), an outside
+  funding (none), a transfer and a reversal migrates with an empty invariant list; with the old I11
+  query it reports I11 for the outside funding; the V7–V11 funding feature reports I9b with a V7
+  cutoff. `InvariantCheckerSpec` 10/10 (a post-V8 FUNDING without a row is still I11).
+
+### 2026-12-23 · #21 rebased on the review fixes
+
+The migration is now V11. `InvariantChecker` I9b compares against V11's install time (it was V7), so
+entries written between V7 and V11 are not reported. I9b reads `flyway_schema_history`, which
+`payments_app` cannot read (#15), so the checker runs as the migration user, as every spec does.
+`FundingService.fund(tx, accountId, amount, operatorId, key)` carries both #13's key and #21's actor
+(the operator); the old overload that used the account's owner is gone, and its callers (including
+#12's `PoolExhaustionApiSpec` fixture) name an actor. I11 (#13), I12 (#16) and I9b (#21) are all kept.
+An approved review posts the transfer entry with the customer who asked for it as the actor, the
+same rule V11 uses to back-fill transfers; `FraudApiSpec` checks it. AI-proposed: the approving
+operator is not on the entry (review stores no reviewer yet). Not done: V11 could back-fill old
+FUNDING actors from #13's `fundings.operator_id`; they stay NULL as #21 intended.
+
+- **Verified here:** `./gradlew test` → 219 run / 0 failed; integration specs compile. Against a
+  local PostgreSQL 18.7: a V6 database with a funding, a transfer and its reversal migrated through
+  V11 (transfer and reversal actors back-filled, funding NULL, payment `UNSCREENED`, four append-only
+  triggers enabled, I9b clean); an entry without an actor was refused; `payments_app` was refused
+  `flyway_schema_history`. Through `App.start` as `payments_app`, an approved review's entry named
+  the customer and a reversal named the operator; `InvariantChecker` reported nothing.
+- **IMPLEMENTED, runs in CI:** `JournalActorMigrationSpec`, the new `FundingApiSpec`, `InvariantCheckerSpec`,
+  `LedgerGuardsSpec`, `LedgerServiceSpec` features and the `FraudApiSpec` actor check.
+
+### 2026-12-22 · Journal actor attribution (issue #19)
+
+Every new FUNDING, TRANSFER and REVERSAL entry stores the authenticated caller in `journal_entries.actor_id`
+(V11; V7 before the stack was renumbered), so a funding stays attributable after the 7-day idempotency snapshot is purged. Transfers and
+reversals already named their caller on the payment; V11 back-fills those journal rows. Pre-V11 FUNDING
+rows stay NULL. The API response shapes are unchanged.
+
+- Tests first: `FundingApiSpec`, `TransferApiSpec` and `ReversalApiSpec` queried `actor_id` and failed
+  with `column "actor_id" does not exist` (3 failed).
+- Then `./gradlew build`: `test` 199 run / 0 failed / 0 skipped; `integrationTest` 352 run / 0 failed /
+  0 skipped.
 
 ### 2026-12-23 · Review fixes for #14: populated upgrade and review grants
 

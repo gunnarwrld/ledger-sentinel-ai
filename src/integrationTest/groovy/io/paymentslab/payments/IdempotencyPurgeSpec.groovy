@@ -1,6 +1,7 @@
 package io.paymentslab.payments
 
 import io.paymentslab.ledger.FundingService
+import io.paymentslab.ledger.InvariantChecker
 import io.paymentslab.ledger.LedgerService
 import io.paymentslab.money.TransferAmount
 import io.paymentslab.platform.DbRoles
@@ -64,7 +65,8 @@ class IdempotencyPurgeSpec extends Specification {
         db.dsl.execute("INSERT INTO accounts (id, owner_id, kind, currency) VALUES (?::uuid, ?::uuid, 'CUSTOMER', 'EUR')",
                 account, caller)
         db.inTransaction { tx ->
-            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
+            tx.execute("INSERT INTO journal_entries (id, kind, currency, actor_id) VALUES (?::uuid, 'FUNDING', 'EUR', ?::uuid)",
+                    entry, caller)
             tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
                     VALUES (?::uuid, '00000000-0000-0000-0000-000000000001', 'EUR', -100),
                            (?::uuid, ?::uuid, 'EUR', 100)""", entry, entry, account)
@@ -128,17 +130,18 @@ class IdempotencyPurgeSpec extends Specification {
     }
 
     def "purge stays off until enabled, and a funding an older server records only as a snapshot keeps its backstop"() {
-        given:
-        def fresh = TestDatabases.create()
+        given: "a database at V8, the newest schema a server at V7 still writes to"
+        def fresh = v8Database()
         def operator = UUID.randomUUID()
         def account = UUID.randomUUID()
         fresh.dsl.execute("INSERT INTO callers (id, name, role, api_key_hash) VALUES (?::uuid, ?, 'OPERATOR', ?)",
                 operator, "legacy-$operator".toString(), new byte[32])
         fresh.dsl.execute("INSERT INTO accounts (id, owner_id, kind, currency) VALUES (?::uuid, ?::uuid, 'CUSTOMER', 'EUR')",
                 account, operator)
+        def legacy = DSL.using(fresh.jdbcUrl, DbRoles.APP, DbRoles.LOCAL_APP_PASSWORD)
 
-        when: "an older server funds after V8's backfill: journal and snapshot only, no fundings row"
-        def before = legacyFunding(fresh, operator, account, "before-enable", 300)
+        when: "an older server funds after V8's backfill (its own SQL): journal and snapshot only, no fundings row"
+        def before = v7Funding(legacy, operator, account, "before-enable", 300)
         fresh.dsl.execute("UPDATE idempotency_keys SET expires_at = now() - interval '1 second'")
         IdempotencyPurge.run(fresh.dsl, 10)
 
@@ -148,7 +151,7 @@ class IdempotencyPurgeSpec extends Specification {
 
         when: "enabling reconciles first; a later legacy write is reconciled by the purge batch that deletes it"
         def reconciled = IdempotencyPurge.enable(fresh.dsl)
-        def late = legacyFunding(fresh, operator, account, "after-enable", 500)
+        def late = v7Funding(legacy, operator, account, "after-enable", 500)
         fresh.dsl.execute("UPDATE idempotency_keys SET expires_at = now() - interval '1 second'")
         def deleted = IdempotencyPurge.run(fresh.dsl, 10)
 
@@ -159,7 +162,8 @@ class IdempotencyPurgeSpec extends Specification {
         fundingRow(fresh, before) == [operator.toString(), "before-enable", 300L]
         fundingRow(fresh, late) == [operator.toString(), "after-enable", 500L]
 
-        when: "the purged late key is retried"
+        when: "the database is upgraded to the latest version and this version retries the purged late key"
+        Migrations.migrate(fresh.dataSource)
         fresh.inTransaction { tx ->
             new FundingService(new LedgerService()).fund(tx, account,
                     TransferAmount.of(500, Currency.getInstance("EUR")), operator, "after-enable")
@@ -168,6 +172,8 @@ class IdempotencyPurgeSpec extends Specification {
         then: "the backstop refuses it, so money moves only once"
         def expired = thrown(IdempotencyKeyExpiredException)
         expired.message.contains(late.toString())
+        balance(fresh, account) == 800
+        new InvariantChecker().check(fresh.dsl) == []
 
         when: "disabled again (before a rollback to an older server)"
         IdempotencyPurge.disable(fresh.dsl)
@@ -177,6 +183,7 @@ class IdempotencyPurgeSpec extends Specification {
         thrown(IllegalStateException)
 
         cleanup:
+        legacy?.close()
         fresh?.close()
     }
 
@@ -314,21 +321,6 @@ class IdempotencyPurgeSpec extends Specification {
 
         where:
         action << [{ IdempotencyPurge.run(it, 10) }, { IdempotencyPurge.enable(it) }]
-    }
-
-    /** What a server without V8's code writes for a funding: the entry, its postings and the snapshot. */
-    private static UUID legacyFunding(TestDatabase target, UUID operator, UUID account, String key, long amount) {
-        def entry = UUID.randomUUID()
-        target.inTransaction { tx ->
-            tx.execute("INSERT INTO journal_entries (id, kind, currency) VALUES (?::uuid, 'FUNDING', 'EUR')", entry)
-            tx.execute("""INSERT INTO postings (journal_entry_id, account_id, currency, amount_minor)
-                    VALUES (?::uuid, '00000000-0000-0000-0000-000000000001', 'EUR', ?),
-                           (?::uuid, ?::uuid, 'EUR', ?)""", entry, -amount, entry, account, amount)
-            tx.execute("""INSERT INTO idempotency_keys
-                    (caller_id, operation, idempotency_key, request_hash, response_status, response_body, resource_id)
-                    VALUES (?::uuid, 'funding.create', ?, ?, 201, '{}', ?::uuid)""", operator, key, new byte[32], entry)
-        }
-        entry
     }
 
     /** A database migrated to V8 only: the newest schema a server at V7 can still write to. */
