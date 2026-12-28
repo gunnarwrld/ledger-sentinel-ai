@@ -92,7 +92,15 @@ DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only ./gradlew -
 
 Logs go to stderr, so stdout carries only the command's output. Don't run it where stdout is
 collected as logs. Every POST needs an `Idempotency-Key`; repeating a request with the same key
-returns the stored response instead of doing the work twice. A customer opens an account:
+returns the stored response instead of doing the work twice. Snapshots are kept for 7 days.
+`./gradlew run --args=purge-idempotency` deletes the expired ones; the transfer, funding or account
+they created stays, and a retry then gets `409 IDEMPOTENCY_KEY_EXPIRED`. Reversal snapshots are never
+purged: no other record stops their key from reversing a second transfer. Purge connects as
+`DB_MIGRATION_USER` and stays off until `./gradlew run --args=enable-idempotency-purge` has run, once
+every server runs schema version 8 or later. `disable-idempotency-purge` waits for a running batch and
+no batch starts after it. Rolling back to a server older than V8 after a purge stays safe for money: V8
+refuses, at commit, any snapshot that reuses a key whose funding or account already exists, so such a
+server's retry of a purged key fails instead of moving money again. A customer opens an account:
 
 ```bash
 curl -s -H "Authorization: Bearer $API_KEY" -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" -d '{"currency":"EUR"}' localhost:8080/v1/accounts

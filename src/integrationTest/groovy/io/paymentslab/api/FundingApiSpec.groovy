@@ -69,6 +69,14 @@ class FundingApiSpec extends Specification {
         statement.items*.kind == ["FUNDING"]
         statement.items*.amountMinor == [250_00]
         json(api.get("/v1/accounts/$account", alice.bearer)).balanceMinor == 250_00
+
+        and: "the funding is recorded permanently against the operator"
+        def recorded = db.dsl.fetchOne("""
+                SELECT operator_id::text, account_id::text, amount_minor
+                FROM fundings WHERE journal_entry_id = ?::uuid""", funded.journalEntryId)
+        recorded.get(0) == operator.id.toString()
+        recorded.get(1) == account.toString()
+        recorded.get(2) == 250_00
     }
 
     def "a customer can't fund accounts: 403 FORBIDDEN, nothing posted"() {

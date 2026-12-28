@@ -1,17 +1,23 @@
 package io.paymentslab.app;
 
+import io.paymentslab.payments.IdempotencyPurge;
 import io.paymentslab.platform.AppConfig;
 import io.paymentslab.platform.Migrations;
 import java.util.List;
+import java.util.function.ToIntFunction;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.jooq.CloseableDSLContext;
+import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Entry point: {@code serve} (default), {@code migrate} or {@code create-caller}. */
+/**
+ * Entry point: {@code serve} (default), {@code migrate}, {@code create-caller},
+ * {@code enable-idempotency-purge}, {@code purge-idempotency} or {@code disable-idempotency-purge}.
+ */
 public final class Main {
 
     private static final Logger log = LoggerFactory.getLogger(Main.class);
@@ -25,8 +31,15 @@ public final class Main {
             case "serve" -> serve(config);
             case "migrate" -> migrate(config);
             case "create-caller" -> System.exit(createCaller(config, List.of(args).subList(1, args.length)));
+            case "purge-idempotency" -> purgeIdempotency(config);
+            case "enable-idempotency-purge" -> withMaintenanceDb(config, IdempotencyPurge::enable);
+            case "disable-idempotency-purge" -> withMaintenanceDb(config, db -> {
+                IdempotencyPurge.disable(db);
+                return 0;
+            });
             default -> {
-                System.err.println("usage: payments-lab [serve | migrate | create-caller --role CUSTOMER|OPERATOR --name NAME]");
+                System.err.println("usage: payments-lab [serve | migrate | enable-idempotency-purge | purge-idempotency"
+                        + " | disable-idempotency-purge | create-caller --role CUSTOMER|OPERATOR --name NAME]");
                 System.exit(2);
             }
         }
@@ -47,6 +60,21 @@ public final class Main {
         MigrationInfo current = flyway.info().current();
         log.info("applied {} migration(s); schema now at version {}",
                 result.migrationsExecuted, current == null ? "none" : current.getVersion());
+    }
+
+    /** Package-private for {@code MaintenanceCommandsSpec}. */
+    static int purgeIdempotency(AppConfig config) {
+        return withMaintenanceDb(config, db -> IdempotencyPurge.run(db, 500));
+    }
+
+    /**
+     * Maintenance commands connect as the migration user: the runtime role cannot delete snapshots
+     * or touch the purge gate (ADR 0011). One connection, not a pool.
+     */
+    static int withMaintenanceDb(AppConfig config, ToIntFunction<DSLContext> work) {
+        try (CloseableDSLContext db = DSL.using(config.dbUrl(), config.dbMigrationUser(), config.dbMigrationPassword())) {
+            return work.applyAsInt(db);
+        }
     }
 
     private static int createCaller(AppConfig config, List<String> args) {
