@@ -113,7 +113,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ### 2026-12-29 · Cover remaining statement cursor spellings
 
-**Unit specs VERIFIED on the isolated route. HTTP spec IMPLEMENTED, not run.** This work is
+**Unit specs VERIFIED on the isolated route. HTTP spec VERIFIED in CI.** This work is
 AI-proposed. The student has not decided it and has not written a rationale.
 
 The decoder in `8e7b95d` already required a round trip to the emitted string. The unit spec
@@ -141,6 +141,8 @@ the same statement must return 200 first.
   Run `./gradlew build` with Docker before integrating, including the new HTTP feature.
 - After joining `main` at `7ddec63`, the same seven isolated specs totalled 96 tests, 0 failures, 0 errors, 0 skips
   (`main` added one `JournalEntryRequestSpec` case).
+- CI ran the full suites with Docker on `a68e8f8`: 227 unit and 430 integration cases passed, none failed or
+  skipped. They include the new `AccountApiSpec` feature for a padded cursor.
 
 ### 2026-12-26 · Accept only statement cursors the API emits
 
