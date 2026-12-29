@@ -10,6 +10,16 @@ final class LedgerFixtures {
 
     private LedgerFixtures() {}
 
+    /** A caller with no API key of its own, for ledger specs that post as that caller. */
+    static UUID caller(DSLContext db, String role = "OPERATOR") {
+        def callerId = UUID.randomUUID()
+        def keyHash = new byte[32]
+        RANDOM.nextBytes(keyHash)
+        db.execute("INSERT INTO callers (id, name, role, api_key_hash) VALUES (?::uuid, ?, ?, ?)",
+                callerId, "${role.toLowerCase()}-$callerId".toString(), role, keyHash)
+        callerId
+    }
+
     /** A new customer (caller) and an empty, active EUR account they own. Returns the account id. */
     static UUID customerAccount(DSLContext db) {
         def callerId = UUID.randomUUID()

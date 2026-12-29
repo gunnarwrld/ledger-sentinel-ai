@@ -8,8 +8,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Readiness of the process's dependencies. PostgreSQL is the source of truth, so it gates
- * readiness. Redis is advisory: it is reported but does not make the app unready
- * (DESIGN D5, to be revisited with the fraud outage policy in Phase 4).
+ * readiness. Redis is advisory: it is reported but does not make the app unready.
+ * When Redis cannot answer, velocity-dependent screening routes to REVIEW (ADR 0013).
  */
 public final class HealthService {
 
@@ -21,10 +21,16 @@ public final class HealthService {
 
     private final DSLContext db;
     private final RedisPinger redis;
+    private final RuntimeDbUserGate dbUser;
 
     public HealthService(DSLContext db, RedisPinger redis) {
+        this(db, redis, RuntimeDbUserGate.OPEN);
+    }
+
+    public HealthService(DSLContext db, RedisPinger redis, RuntimeDbUserGate dbUser) {
         this.db = db;
         this.redis = redis;
+        this.dbUser = dbUser;
     }
 
     public Readiness readiness() {
@@ -35,6 +41,10 @@ public final class HealthService {
     }
 
     private Status postgres() {
+        // A database this process may not use yet (privilege check pending or refused) is not ready.
+        if (!dbUser.isOpen()) {
+            return Status.DOWN;
+        }
         try {
             db.selectOne().queryTimeout(1).fetch();
             return Status.UP;

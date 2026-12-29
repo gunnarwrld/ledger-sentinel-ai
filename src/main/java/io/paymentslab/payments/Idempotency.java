@@ -3,8 +3,10 @@ package io.paymentslab.payments;
 import static io.paymentslab.db.Tables.IDEMPOTENCY_KEYS;
 
 import io.paymentslab.db.tables.records.IdempotencyKeysRecord;
+import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.TxRunner;
 import java.security.MessageDigest;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import org.jooq.Condition;
@@ -26,10 +28,22 @@ public final class Idempotency {
 
     public record Result(int status, String body, boolean replayed) {}
 
+    /** Fault point between a conflicting claim and the read of the stored snapshot (specs only). */
+    public static final String AFTER_CONFLICT = "idempotency.after-conflict";
+
+    /** Claim attempts when the snapshot keeps disappearing between conflict and read (purge). */
+    private static final int MAX_CLAIMS = 3;
+
     private final TxRunner tx;
+    private final FaultInjector faults;
 
     public Idempotency(TxRunner tx) {
+        this(tx, FaultInjector.NONE);
+    }
+
+    public Idempotency(TxRunner tx, FaultInjector faults) {
         this.tx = tx;
+        this.faults = faults;
     }
 
     /**
@@ -38,8 +52,17 @@ public final class Idempotency {
      */
     public Result execute(Request request, Function<DSLContext, Completed> work) {
         return tx.inTransaction(t -> {
-            if (!claim(t, request)) {
-                return replay(t, request);
+            for (int attempt = 1; !claim(t, request); attempt++) {
+                faults.at(AFTER_CONFLICT);
+                Optional<Result> stored = replay(t, request);
+                if (stored.isPresent()) {
+                    return stored.get();
+                }
+                // The snapshot was purged between the conflict and the read. Claim again: the work
+                // then meets the permanent backstop and answers 409 IDEMPOTENCY_KEY_EXPIRED.
+                if (attempt == MAX_CLAIMS) {
+                    throw new IllegalStateException("idempotency snapshot vanished " + MAX_CLAIMS + " times in a row");
+                }
             }
             Completed done = work.apply(t);
             t.update(IDEMPOTENCY_KEYS)
@@ -72,13 +95,19 @@ public final class Idempotency {
         }
     }
 
-    /** READ COMMITTED gives this statement a fresh snapshot, so it sees the row the wait was for. */
-    private static Result replay(DSLContext t, Request request) {
-        IdempotencyKeysRecord stored = t.selectFrom(IDEMPOTENCY_KEYS).where(key(request)).fetchSingle();
+    /**
+     * READ COMMITTED gives this statement a fresh snapshot, so it sees the row the wait was for.
+     * Empty when {@code purge-idempotency} deleted the row after the conflict.
+     */
+    private static Optional<Result> replay(DSLContext t, Request request) {
+        IdempotencyKeysRecord stored = t.selectFrom(IDEMPOTENCY_KEYS).where(key(request)).fetchOne();
+        if (stored == null) {
+            return Optional.empty();
+        }
         if (!MessageDigest.isEqual(stored.getRequestHash(), request.fingerprint())) {
             throw new IdempotencyKeyReusedException();
         }
-        return new Result(stored.getResponseStatus(), stored.getResponseBody(), true);
+        return Optional.of(new Result(stored.getResponseStatus(), stored.getResponseBody(), true));
     }
 
     private static Condition key(Request request) {
