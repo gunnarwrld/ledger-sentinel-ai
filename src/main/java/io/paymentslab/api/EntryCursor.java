@@ -41,11 +41,17 @@ final class EntryCursor {
         if (!matcher.matches()) {
             throw invalid();
         }
+        long postingId;
         try {
-            return Long.parseLong(matcher.group(1));
+            postingId = Long.parseLong(matcher.group(1));
         } catch (NumberFormatException beyondLong) {
             throw invalid();
         }
+        // The URL decoder accepts padding and alternate spellings of the last character.
+        if (!encode(postingId).equals(cursor)) {
+            throw invalid();
+        }
+        return postingId;
     }
 
     private static IllegalArgumentException invalid() {

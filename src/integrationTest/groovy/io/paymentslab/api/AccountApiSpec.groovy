@@ -234,6 +234,20 @@ class AccountApiSpec extends Specification {
         "limit=0&cursor=not-a-cursor" | ["limit", "cursor"]
     }
 
+    def "a cursor the pager never emits is rejected with VALIDATION_FAILED"() {
+        when: "the owner reads a statement, then sends a padded form of a cursor"
+        def control = api.get("/v1/accounts/$aliceAccount/entries", alice.bearer)
+        def response = api.get("/v1/accounts/$aliceAccount/entries?cursor=${b64('v1:42')}=", alice.bearer)
+
+        then:
+        control.statusCode() == 200
+        response.statusCode() == 400
+        contentType(response).startsWith("application/problem+json")
+        json(response).code == "VALIDATION_FAILED"
+        json(response).errors*.field == ["cursor"]
+        ContractSchemas.violations(json(response), "Problem") == []
+    }
+
     private UUID fund(UUID account, long minor) {
         db.inTransaction { tx -> funding.fund(tx, operator.id, account, TransferAmount.of(minor, EUR)).entryId() }
     }

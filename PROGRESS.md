@@ -111,6 +111,56 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-29 · Cover remaining statement cursor spellings
+
+**Unit specs VERIFIED on the isolated route. HTTP spec VERIFIED in CI.** This work is
+AI-proposed. The student has not decided it and has not written a rationale.
+
+The decoder in `8e7b95d` already required a round trip to the emitted string. The unit spec
+still missed three inputs that Java's URL decoder accepts and that the pager never emits: a
+noncanonical last character when the payload leaves 4 unused bits (`djE6MR`), a truncated
+canonical cursor (`djE6ND`, which decoded as posting 4), and a padded noncanonical spelling
+(`djE6NDJ=`). Those three rows were added to `EntryCursorSpec`. `AccountApiSpec` gained one
+HTTP feature: a padded cursor gets `400 VALIDATION_FAILED` naming `cursor`. A control read of
+the same statement must return 200 first.
+
+- Isolated Gradle project in `build/cursor-tmp`, JDK 21, Gradle 9.8.2, `--no-daemon`. Docker
+  was not available (`docker` not on PATH; Testcontainers found no environment). Regular
+  `.\gradlew.bat --no-daemon test` and `integrationTest --tests '*AccountApiSpec'` both failed
+  at `:generateJooq` with `Could not find a valid Docker environment`.
+- With the round-trip check in place, `EntryCursorSpec` passed 25/25.
+- With the check of `8e7b95d` taken out, Spock reported `25 tests completed, 6 failed`. The
+  six failures were the three cases from `8e7b95d` plus the three new rows. Each failed with
+  `WrongExceptionThrownError`: no `IllegalArgumentException`. The check was then restored
+  byte-identical to `HEAD` (`git diff` empty).
+- After restore, the seven isolated specs totalled 95 tests, 0 failures, 0 errors, 0 skips:
+  `EntryCursorSpec` 25, `EntryKindSpec` 9, `JournalEntryRequestSpec` 14, `MoneySpec` 8,
+  `SupportedCurrenciesSpec` 8, `TransferAmountSpec` 10, `PaymentStatusSpec` 21.
+- A review of `3eef35c..HEAD` found no production bug that a new failing test could confirm.
+  Round trip held for posting ids 1 through 5000 and for longer ids up to `Long.MAX_VALUE`.
+  Run `./gradlew build` with Docker before integrating, including the new HTTP feature.
+- After joining `main` at `7ddec63`, the same seven isolated specs totalled 96 tests, 0 failures, 0 errors, 0 skips
+  (`main` added one `JournalEntryRequestSpec` case).
+- CI ran the full suites with Docker on `a68e8f8`: 227 unit and 430 integration cases passed, none failed or
+  skipped. They include the new `AccountApiSpec` feature for a padded cursor.
+
+### 2026-12-26 · Accept only statement cursors the API emits
+
+**VERIFIED locally for the isolated specs.** The previous decoder accepted padded strings
+and alternate spellings of the last character. The statement API only emits the unpadded
+form. A decoded posting ID must round-trip to that exact string. Existing valid pages keep
+their IDs. This change is AI-proposed. The student has not decided it and has not written
+a rationale. Phase 2 review remains open.
+
+- Before the change, Spock reported `22 tests completed, 3 failed` in `EntryCursorSpec`.
+  Each additional example expected an exception that the old decoder did not raise.
+- After the change, `EntryCursorSpec` passed 22/22. Across seven specs covering the cursor,
+  amounts, journal rules and payment states, XML results totalled 92 tests, zero failures,
+  errors or skips. Used JDK 21, Gradle 9.8.2 and the pinned Spock and Groovy versions.
+- The temporary Gradle project pointed directly at the source and spec files. It needed
+  no database. Docker was unavailable for the regular jOOQ generation step. Run
+  `./gradlew build` with Docker before integrating, including the HTTP and model tests.
+
 ### 2026-12-23 · Review fix for #15, round 2: no journal, no verdict
 
 Review finding (High): a missing `journal_entries` counted as "does not own". A non-superuser migration
