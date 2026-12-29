@@ -53,7 +53,7 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 |---|---|---|---|
 | Key format `pl_test_` + 32 random bytes in base64url; keys don't repeat; hash is SHA-256 of the whole key (FIPS 180-2 vector); 11 malformed shapes rejected | `ApiKeysSpec` | unit | VERIFIED |
 | `Authorization: Bearer` parsing: scheme in any case, one or more spaces, token68; 11 malformed headers yield no token | `BearerTokenSpec` | unit | VERIFIED |
-| Statement cursor: round trip, opaque and URL-safe; 15 kinds of broken or hand-made cursors rejected | `EntryCursorSpec` | unit | VERIFIED |
+| Statement cursor: round trip, opaque and URL-safe; 18 kinds of broken or hand-made cursors rejected | `EntryCursorSpec` | unit | VERIFIED |
 | `create-caller` arguments: both orders parse; 10 mistakes rejected with a message saying what is wrong | `CreateCallerOptionsSpec` | unit | VERIFIED |
 | T1: every documented `/v1` operation (planned ones too) and an unmapped `/v1` path × 9 bad-credential variants → the same 401 problem and `WWW-Authenticate`; health stays public; a valid key works with the scheme in any case | `AuthApiSpec` | integration | VERIFIED (mutation-checked) |
 | T9: no API key in any log line, with our loggers at TRACE (requests and `create-caller`) | `AuthApiSpec`, `CreateCallerCommandSpec` | integration | VERIFIED |
