@@ -114,8 +114,8 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 **VERIFIED locally for the isolated specs.** The previous decoder accepted padded strings
 and alternate spellings of the last character. The statement API only emits the unpadded
 form. A decoded posting ID must round-trip to that exact string. Existing valid pages keep
-their IDs. This is a proposed Phase 2 maintenance fix pending student review. The phase
-decision and the student's rationale remain open.
+their IDs. This change is AI-proposed. The student has not decided it and has not written
+a rationale. Phase 2 review remains open.
 
 - Before the change, Spock reported `22 tests completed, 3 failed` in `EntryCursorSpec`.
   Each additional example expected an exception that the old decoder did not raise.
