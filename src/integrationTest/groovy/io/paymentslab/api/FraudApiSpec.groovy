@@ -431,6 +431,28 @@ class FraudApiSpec extends Specification {
         db.dsl.fetchValue("SELECT review_note FROM payments WHERE id = ?::uuid", posted.id) == null
     }
 
+    def "the database refuses to change a stored review: #change"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(transfer(alice, newKey(), source, destination, 12_000, null))
+        assert api.post("/v1/admin/reviews/$held.id", operator.bearer, newKey(),
+                '{"decision":"APPROVE","note":"first"}').statusCode() == 200
+        def stored = reviewRow(held.id)
+
+        when:
+        db.dsl.execute("UPDATE payments SET $change WHERE id = ?::uuid".toString(), held.id)
+
+        then:
+        def refused = thrown(org.jooq.exception.DataAccessException)
+        refused.message.contains("review metadata is written once")
+        reviewRow(held.id) == stored
+
+        where:
+        change << ["review_note = 'second'", "review_decision = 'DECLINE'", "reviewed_at = now() + interval '1 day'",
+                   "reviewed_by = NULL, reviewed_at = NULL, review_decision = NULL, review_note = NULL"]
+    }
+
     def "a NUL in a review note is 400 VALIDATION_FAILED, writes nothing, and leaves the key free"() {
         given:
         def source = funded(20_000)

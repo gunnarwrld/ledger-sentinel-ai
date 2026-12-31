@@ -38,8 +38,10 @@ class RedisVelocityStoreSpec extends Specification {
             Thread.start {
                 start.await()
                 try {
+                    // Outside the lock below, or the calls would run one after the other.
+                    boolean nothing = store.record(UUID.randomUUID(), UUID.randomUUID(), "k", 1).empty
                     synchronized (empty) {
-                        empty << store.record(UUID.randomUUID(), UUID.randomUUID(), "k", 1).empty
+                        empty << nothing
                     }
                 } finally {
                     done.countDown()
