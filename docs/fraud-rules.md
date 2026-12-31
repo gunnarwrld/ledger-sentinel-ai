@@ -19,7 +19,9 @@ reference, the idempotency key or a balance.
 
 `REVIEW_REQUIRED` and `DECLINED` payments have no journal entry. `POST /v1/admin/reviews/{id}` lets
 an operator approve or decline a review. Approval posts only if the accounts are open and the
-balance still covers the amount.
+balance still covers the amount. The operator id, the time, the decision they sent (`APPROVE` or
+`DECLINE`) and the optional note are stored on the payment in the same transaction. The note is
+shown to operators only, never logged, and never put in an event.
 
 `NEW_DESTINATION` treats a destination as known only when a payment from that source to that
 destination is `POSTED` at screening time. A prior `REVIEW_REQUIRED` or `DECLINED` attempt does

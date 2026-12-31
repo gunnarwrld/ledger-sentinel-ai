@@ -385,7 +385,7 @@ public final class HttpApi {
                 new Idempotency.Request(caller.id(), CREATE_TRANSFER, key, fingerprint),
                 tx -> {
                     Transfer transfer = transfers.create(tx, command);
-                    return new Idempotency.Completed(201, write(transferBody(transfer)), transfer.id());
+                    return new Idempotency.Completed(201, write(transferBody(transfer, false)), transfer.id());
                 });
         return respond(response, result);
     }
@@ -417,7 +417,7 @@ public final class HttpApi {
                     } catch (AccountNotActiveException closed) {
                         throw ApiException.accountNotActive();
                     }
-                    return new Idempotency.Completed(201, write(transferBody(reversed)), reversed.id());
+                    return new Idempotency.Completed(201, write(transferBody(reversed, true)), reversed.id());
                 });
         return respond(response, result);
     }
@@ -438,8 +438,8 @@ public final class HttpApi {
         Idempotency.Result result = idempotency.execute(
                 new Idempotency.Request(caller.id(), REVIEW_TRANSFER, key, fingerprint),
                 tx -> {
-                    Transfer transfer = transfers.review(tx, transferId, "APPROVE".equals(decision));
-                    return new Idempotency.Completed(200, write(transferBody(transfer)), transfer.id());
+                    Transfer transfer = transfers.review(tx, transferId, "APPROVE".equals(decision), caller.id(), note);
+                    return new Idempotency.Completed(200, write(transferBody(transfer, true)), transfer.id());
                 });
         return respond(response, result);
     }
@@ -451,7 +451,8 @@ public final class HttpApi {
         Optional<Transfer> transfer = caller.role() == CallerRole.OPERATOR
                 ? transfers.findAny(db, transferId)
                 : transfers.findForCaller(db, transferId, caller.id());
-        return ok(response, transferBody(transfer.orElseThrow(ApiException::notFound)));
+        return ok(response, transferBody(transfer.orElseThrow(ApiException::notFound),
+                caller.role() == CallerRole.OPERATOR));
     }
 
     private Object getAccount(Request request, Response response) {
@@ -558,6 +559,10 @@ public final class HttpApi {
     }
 
     private static Map<String, Object> transferBody(Transfer transfer) {
+        return transferBody(transfer, false);
+    }
+
+    private static Map<String, Object> transferBody(Transfer transfer, boolean operatorView) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", transfer.id().toString());
         body.put("status", transfer.status().name());
@@ -568,6 +573,12 @@ public final class HttpApi {
         body.put("currency", transfer.currency());
         body.put("reference", transfer.reference());
         body.put("createdAt", timestamp(transfer.createdAt()));
+        if (operatorView && transfer.reviewedBy() != null) {
+            body.put("reviewedBy", transfer.reviewedBy().toString());
+            body.put("reviewedAt", timestamp(transfer.reviewedAt()));
+            body.put("reviewDecision", transfer.reviewDecision());
+            body.put("reviewNote", transfer.reviewNote());
+        }
         return body;
     }
 

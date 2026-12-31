@@ -111,6 +111,15 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-31 · Persist operator review attribution and note (#28)
+
+**FraudApiSpec, RuntimeRoleSpec, MigrationSpec, TransferApiSpec, ReversalApiSpec and OpenApiContractSpec VERIFIED.** This work is proposed, not decided.
+
+V12 stores `reviewed_by`, `reviewed_at`, `review_decision` (`APPROVE` or `DECLINE`, matching the API) and `review_note`. A trigger writes them once. Operators see them; customers do not. The note is not logged and not put in an event.
+
+- Red: `integrationTest --tests '*FraudApiSpec' --tests '*RuntimeRoleSpec'`, 28 tests, 2 failed. Review responses had no `reviewedBy`; `reviewed_by` did not exist.
+- Green: those specs plus MigrationSpec, TransferApiSpec, ReversalApiSpec and OpenApiContractSpec, all passed.
+
 ### 2026-12-31 · Extend invariant checks and check-invariants (#24)
 
 **InvariantCheckerSpec, CheckInvariantsCommandSpec, MaintenanceCommandsSpec, FraudUpgradeSpec and JournalActorMigrationSpec VERIFIED.** This work is proposed, not decided.

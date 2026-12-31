@@ -556,6 +556,22 @@ components:
         currency: { $ref: "#/components/schemas/Currency" }
         reference: { type: [string, "null"], maxLength: 140 }
         createdAt: { type: string, format: date-time }
+        reviewedBy:
+          type: string
+          format: uuid
+          description: Operator who decided the review. Present on operator reads only.
+        reviewedAt:
+          type: string
+          format: date-time
+          description: When the operator decided. Present on operator reads only.
+        reviewDecision:
+          type: string
+          enum: [APPROVE, DECLINE]
+          description: What the operator sent, even when APPROVE later stored DECLINED. Operator reads only.
+        reviewNote:
+          type: [string, "null"]
+          maxLength: 500
+          description: Optional operator note. Never logged. Present on operator reads only.
     ReviewDecision:
       type: object
       additionalProperties: false
