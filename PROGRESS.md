@@ -111,6 +111,15 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-31 · Fail fast Redis reconnects in RedisVelocityStore (#29)
+
+**RedisVelocityStoreSpec, RedisVelocitySpec and FraudOutageSpec VERIFIED.** This work is proposed, not decided.
+
+The connection field is volatile. Connect runs outside the monitor. A failed connect starts a wait from 200 ms up to 2 s on the injected clock; other callers fail fast and the transfer goes to REVIEW. After Redis is back, the same process reconnects.
+
+- Red: `test --tests '*RedisVelocityStoreSpec'`, 3 tests, 2 failed. Ten concurrent blackhole calls took 6476 ms; ten calls after a failure took 6001 ms.
+- Green: `test --tests '*RedisVelocityStoreSpec' integrationTest --tests '*RedisVelocitySpec' --tests '*FraudOutageSpec'`, all passed.
+
 ### 2026-12-31 · Reject control characters in optional request text (#30)
 
 **RequestBodySpec, TransferApiSpec and FraudApiSpec VERIFIED.** This work is proposed, not decided.

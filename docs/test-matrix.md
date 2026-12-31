@@ -172,6 +172,7 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 |---|---|---|---|
 | Ruleset v1: amount ≥ review threshold → REVIEW; amount ≥ hard cap → DECLINE (both reasons kept); attempts fire only above N; daily sum fires only above the limit; first payment to a new destination fires only above X; Redis-down reviews and a decline still wins | `FraudRulesSpec` | unit | VERIFIED |
 | I14: Lua window excludes `now−w` and includes `now−w+1ms` (attempts and 24 h sum), injected clock; same key counts once; 32 concurrent attempts count as 32 | `RedisVelocitySpec` | integration | VERIFIED |
+| Redis connect is not held under the store lock; concurrent callers fail fast during cooldown; after Redis returns the same store records again | `RedisVelocityStoreSpec`, `RedisVelocitySpec` | unit, integration | VERIFIED |
 | REVIEW_REQUIRED and RISK_DECLINED store the ruleset, outcome and reason codes and write no journal entry; a sub-threshold amount still posts | `FraudApiSpec` | integration | VERIFIED |
 | NEW_DESTINATION fires when earlier transfers to the destination are only REVIEW_REQUIRED, DECLINED or REVERSED; a POSTED payment to that destination stops it | `FraudApiSpec` | integration | VERIFIED |
 | Operator review: approve posts once and replays; decline writes no entry; approve with insufficient funds stores DECLINED(INSUFFICIENT_FUNDS) and no entry; customers get 403; unknown id 404 with a control; a POSTED transfer gets 409 | `FraudApiSpec` | integration | VERIFIED |
@@ -183,6 +184,7 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | After purge, one operator's review key still cannot approve a second held transfer: purge keeps review snapshots, so the API (and a V7 writer's claim, as `payments_app`) gets the stored fingerprint and refuses (422); B stays held with no entry, its events and balances unchanged before and after purge; an independent key approves B | `FraudApiSpec` | integration | VERIFIED (local PostgreSQL 16) |
 | `check-invariants` prints nothing and exits 0 on a clean ledger; prints each violation (I11 for an entry written outside the API) and exits 1 otherwise | `MaintenanceCommandsSpec` | integration | VERIFIED (local PostgreSQL 16) |
 | D5: stopping Redis routes the next transfer to REVIEW (`VELOCITY_UNAVAILABLE`), moves no money, and `/health/ready` stays 200 with `redis: DOWN` | `FraudOutageSpec` | integration | VERIFIED |
+| Concurrent transfers during a Redis outage go to REVIEW; account reads stay 200; after Redis returns, posting resumes without a restart | `FraudOutageSpec` | integration | VERIFIED |
 
 ## Journal actor attribution (issue #19)
 
