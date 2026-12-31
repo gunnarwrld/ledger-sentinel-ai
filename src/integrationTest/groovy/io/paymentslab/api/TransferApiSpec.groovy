@@ -273,6 +273,33 @@ class TransferApiSpec extends Specification {
         asBob.body() == unknown.body()
     }
 
+    def "a NUL in the reference is 400 VALIDATION_FAILED, stores nothing, and leaves the key free"() {
+        given:
+        def source = fundedAccount(alice, 10_00)
+        def before = counts()
+        def key = newKey()
+        def bad = '{"sourceAccountId":"' + source + '","destinationAccountId":"' + bobAccount +
+                '","amountMinor":100,"currency":"EUR","reference":"abc\\u0000def"}'
+
+        when:
+        def rejected = transfer(alice, key, bad)
+
+        then:
+        rejected.statusCode() == 400
+        json(rejected).code == "VALIDATION_FAILED"
+        json(rejected).errors*.field == ["reference"]
+        counts() == before
+
+        when: "the same key with a corrected reference"
+        def corrected = transfer(alice, key, body(source, bobAccount, 1_00, "abcdef"))
+
+        then:
+        corrected.statusCode() == 201
+        json(corrected).status == "POSTED"
+        json(corrected).reference == "abcdef"
+        counts().payments == before.payments + 1
+    }
+
     def "the reference is stored and returned, but never logged"() {
         given:
         def source = fundedAccount(alice, 10_00)

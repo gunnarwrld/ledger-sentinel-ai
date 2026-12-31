@@ -111,6 +111,17 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-31 · Reject control characters in optional request text (#30)
+
+**RequestBodySpec, TransferApiSpec and FraudApiSpec VERIFIED.** This work is proposed, not decided.
+
+`RequestBody.optionalText` now rejects U+0000 and the other C0 controls plus DEL. Tab, line feed and carriage return stay allowed, as they were. A rejected body is 400 with a field error, stores nothing, and does not consume the idempotency key.
+
+- Red: `test --tests '*RequestBodySpec'`, 52 tests, 4 failed. NUL, bell, unit separator and DEL were accepted.
+- Green: `test --tests '*RequestBodySpec' integrationTest --tests '*TransferApiSpec' --tests '*FraudApiSpec' --tests '*OpenApiContractSpec'`, RequestBodySpec 52 passed, TransferApiSpec and FraudApiSpec including the new NUL cases passed, OpenApiContractSpec 3 passed.
+
+The API red run was not captured: Gradle stopped after the unit failures.
+
 ### 2026-12-31 · Count only POSTED payments as known destinations (#27)
 
 **FraudApiSpec VERIFIED.** This work is proposed, not decided. The owner has not written a rationale.

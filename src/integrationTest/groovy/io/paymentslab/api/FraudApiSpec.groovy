@@ -352,6 +352,36 @@ class FraudApiSpec extends Specification {
         balance(destination) == 2_500
     }
 
+    def "a NUL in a review note is 400 VALIDATION_FAILED, writes nothing, and leaves the key free"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(transfer(alice, newKey(), source, destination, 12_000, null))
+        assert held.status == "REVIEW_REQUIRED"
+        def key = newKey()
+
+        when:
+        def rejected = api.post("/v1/admin/reviews/$held.id", operator.bearer, key,
+                '{"decision":"APPROVE","note":"ok\\u0000no"}')
+
+        then:
+        rejected.statusCode() == 400
+        json(rejected).code == "VALIDATION_FAILED"
+        json(rejected).errors*.field == ["note"]
+        db.dsl.fetchValue("SELECT status FROM payments WHERE id = ?::uuid", held.id) == "REVIEW_REQUIRED"
+        screening(held.id).entry == false
+        balance(source) == 20_000
+
+        when: "the same key with a corrected note"
+        def approved = api.post("/v1/admin/reviews/$held.id", operator.bearer, key,
+                '{"decision":"APPROVE","note":"ok"}')
+
+        then:
+        approved.statusCode() == 200
+        json(approved).status == "POSTED"
+        balance(source) == 8_000
+    }
+
     def "logs carry the decision and the rule code, and not the reference, the key, or a balance"() {
         given:
         def source = funded(40_000)

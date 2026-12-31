@@ -539,7 +539,7 @@ components:
         reference:
           type: string
           maxLength: 140
-          description: Free text. Synthetic only; never logged.
+          description: Free text. Synthetic only; never logged. Tab, line feed and carriage return are allowed; other control characters are rejected.
     Transfer:
       type: object
       required: [id, status, sourceAccountId, destinationAccountId, amountMinor, currency, declineReason, createdAt]
@@ -562,7 +562,10 @@ components:
       required: [decision]
       properties:
         decision: { type: string, enum: [APPROVE, DECLINE] }
-        note: { type: string, maxLength: 500 }
+        note:
+          type: string
+          maxLength: 500
+          description: Optional. Tab, line feed and carriage return are allowed; other control characters are rejected.
     Problem:
       type: object
       description: RFC 9457 problem details plus a stable machine-readable code.
