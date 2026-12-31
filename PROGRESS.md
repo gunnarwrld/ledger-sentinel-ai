@@ -112,11 +112,20 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-11-06 · GitHub language bar (separate session, merged by the student)
+
+- A separate Claude Code session added `.gitattributes` with `*.groovy linguist-detectable=false`, so the
+  Groovy specs don't make GitHub label the project as Groovy. The student merged it as PR #3. It replaced
+  PR #2, which also re-added the license and conflicted once PR #1 had merged.
+- Repository metadata only: no code, spec or build file changed, so the build wasn't rerun.
+- Checked 2026-11-12: GitHub's language API lists Java (110,989 bytes) and PL/pgSQL (6,316), no Groovy.
+
 ### 2026-11-04 · MIT license (student's decision)
 
 - Asked whether to add an MIT license like the one in their `matchday-hub`, the student said yes and chose to
   put it on its own branch, `chore/mit-license`. `LICENSE` has that file's exact text and copyright line.
 - No application code or spec changed, so the build wasn't rerun.
+- The student merged it as PR #1 on 2026-11-06. Checked 2026-11-12: GitHub's license API reports `MIT`.
 
 ### 2026-11-04 · Published to GitHub (student's request)
 
