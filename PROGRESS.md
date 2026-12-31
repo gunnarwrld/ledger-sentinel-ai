@@ -111,6 +111,17 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-31 · Count only POSTED payments as known destinations (#27)
+
+**FraudApiSpec VERIFIED.** This work is proposed, not decided. The owner has not written a rationale.
+
+`FraudScreen` now treats a destination as known only when a payment from that source to that destination is `POSTED`. A prior `REVIEW_REQUIRED`, `DECLINED` or `REVERSED` row does not. Proposed, still open for the owner: a payment that was reversed later does not keep the destination known.
+
+- Red: `integrationTest --tests '*FraudApiSpec'` with the new cases, 12 tests, 4 failed. Later transfers posted after REVIEW_REQUIRED, insufficient-funds DECLINED, operator DECLINE, and REVERSED.
+- Green: same command, 12 tests, 0 failed.
+
+The existing `payments_source_created_idx` is `(source_account_id, created_at)`. No new index was added.
+
 ### 2026-12-29 · Cover remaining statement cursor spellings
 
 **Unit specs VERIFIED on the isolated route. HTTP spec VERIFIED in CI.** This work is

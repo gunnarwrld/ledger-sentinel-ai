@@ -2,6 +2,7 @@ package io.paymentslab.fraud;
 
 import static io.paymentslab.db.Tables.PAYMENTS;
 
+import io.paymentslab.payments.PaymentStatus;
 import io.paymentslab.payments.TransferCommand;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -29,10 +30,12 @@ public final class FraudScreen implements AutoCloseable {
     public Decision screen(DSLContext tx, TransferCommand command) {
         Optional<VelocitySnapshot> snapshot = velocity.record(
                 command.source(), command.callerId(), command.idempotencyKey(), command.amount().money().minor());
+        // Only a payment that is POSTED now establishes the destination.
         boolean firstDestination = !tx.fetchExists(tx.selectOne()
                 .from(PAYMENTS)
                 .where(PAYMENTS.SOURCE_ACCOUNT_ID.eq(command.source()))
-                .and(PAYMENTS.DEST_ACCOUNT_ID.eq(command.destination())));
+                .and(PAYMENTS.DEST_ACCOUNT_ID.eq(command.destination()))
+                .and(PAYMENTS.STATUS.eq(PaymentStatus.POSTED.name())));
         long amount = command.amount().money().minor();
         ScreeningFacts facts = snapshot
                 .map(seen -> new ScreeningFacts(amount, seen.attemptsInWindow(), true, seen.dailySumMinor(), firstDestination))

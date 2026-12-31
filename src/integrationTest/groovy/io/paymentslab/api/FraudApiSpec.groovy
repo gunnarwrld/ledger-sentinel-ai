@@ -32,10 +32,14 @@ class FraudApiSpec extends Specification {
 
     static final Currency EUR = Currency.getInstance("EUR")
     static final FraudLimits LIMITS = new FraudLimits(10_000L, 50_000L, 10_000, 1_000_000_000_000L, 100_000_001L)
+    // Review and decline sit above 2_000, so NEW_DESTINATION is the only rule that can hold that amount.
+    static final FraudLimits DEST_LIMITS = new FraudLimits(50_000L, 80_000L, 10_000, 1_000_000_000_000L, 1_000L)
 
     @Shared TestDatabase db = TestDatabases.create()
     @Shared App app
     @Shared ApiClient api
+    @Shared App destApp
+    @Shared ApiClient destApi
     @Shared TestCaller alice
     @Shared TestCaller operator
     InvariantChecker invariants = new InvariantChecker()
@@ -46,11 +50,14 @@ class FraudApiSpec extends Specification {
         assert config.dbUser() == DbRoles.APP
         app = App.start(config)
         api = new ApiClient(app.port())
+        destApp = App.start(db.appConfig(4, TestDatabases.redisUrl(), DEST_LIMITS))
+        destApi = new ApiClient(destApp.port())
         alice = CallerFixtures.customer(db.dsl)
         operator = CallerFixtures.operator(db.dsl)
     }
 
     def cleanupSpec() {
+        destApp?.close()
         app?.close()
         db?.close()
     }
@@ -249,6 +256,102 @@ class FraudApiSpec extends Specification {
         legacy?.close()
     }
 
+    def "a REVIEW_REQUIRED attempt does not establish the destination: a later amount above X is held for NEW_DESTINATION"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+        assert held.status == "REVIEW_REQUIRED"
+        assert screening(held.id).reasons == "NEW_DESTINATION"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_000
+    }
+
+    def "a DECLINED transfer for insufficient funds does not establish the destination"() {
+        given:
+        def source = funded(100)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def declined = json(destTransfer(alice, newKey(), source, destination, 500, null))
+        assert declined.status == "DECLINED"
+        assert declined.declineReason == "INSUFFICIENT_FUNDS"
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, source, TransferAmount.of(20_000, EUR)) }
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_100
+    }
+
+    def "an operator decline does not establish the destination"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+        assert held.status == "REVIEW_REQUIRED"
+        def declined = destApi.post("/v1/admin/reviews/$held.id", operator.bearer, newKey(), '{"decision":"DECLINE"}')
+        assert declined.statusCode() == 200
+        assert json(declined).status == "DECLINED"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_000
+    }
+
+    def "a REVERSED payment does not establish the destination: only a payment that is POSTED now does"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def posted = json(destTransfer(alice, newKey(), source, destination, 500, null))
+        assert posted.status == "POSTED"
+        def reversed = destApi.post("/v1/transfers/$posted.id/reversal", operator.bearer, newKey(), "")
+        assert reversed.statusCode() == 201
+        assert json(reversed).status == "REVERSED"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_000
+    }
+
+    def "after a POSTED payment to the same destination, a later amount above X does not trigger NEW_DESTINATION"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def posted = json(destTransfer(alice, newKey(), source, destination, 500, null))
+        assert posted.status == "POSTED"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "POSTED"
+        screening(later.id).outcome == "APPROVE"
+        screening(later.id).reasons == ""
+        screening(later.id).entry == true
+        balance(source) == 17_500
+        balance(destination) == 2_500
+    }
+
     def "logs carry the decision and the rule code, and not the reference, the key, or a balance"() {
         given:
         def source = funded(40_000)
@@ -275,11 +378,19 @@ class FraudApiSpec extends Specification {
     }
 
     private HttpResponse transfer(TestCaller caller, String key, UUID source, UUID destination, long amount, String reference) {
+        postTransfer(api, caller, key, source, destination, amount, reference)
+    }
+
+    private HttpResponse destTransfer(TestCaller caller, String key, UUID source, UUID destination, long amount, String reference) {
+        postTransfer(destApi, caller, key, source, destination, amount, reference)
+    }
+
+    private HttpResponse postTransfer(ApiClient client, TestCaller caller, String key, UUID source, UUID destination, long amount, String reference) {
         def fields = [sourceAccountId: source.toString(), destinationAccountId: destination.toString(), amountMinor: amount, currency: "EUR"]
         if (reference != null) {
             fields.reference = reference
         }
-        api.post("/v1/transfers", caller.bearer, key, groovy.json.JsonOutput.toJson(fields))
+        client.post("/v1/transfers", caller.bearer, key, groovy.json.JsonOutput.toJson(fields))
     }
 
     private UUID funded(long amount) {
