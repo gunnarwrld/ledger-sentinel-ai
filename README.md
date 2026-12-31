@@ -75,6 +75,7 @@ docker compose up -d --wait      # PostgreSQL on 127.0.0.1:55432, Redis on 127.0
 # Migrations run as the owner of the tables; the server connects as the restricted payments_app role
 export DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only
 ./gradlew run --args=migrate     # apply the Flyway migrations
+./gradlew run --args="check-invariants --json"  # invariant report and trial balance
 ./gradlew run                    # serve on http://127.0.0.1:8080
 curl -s localhost:8080/health/ready
 ```

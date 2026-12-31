@@ -86,6 +86,10 @@ class JournalActorMigrationSpec extends Specification {
                 sql(connection, "UPDATE accounts SET balance_minor = balance_minor - 4000 WHERE id = ?::uuid", bobAccount)
                 sql(connection, """UPDATE payments SET status = 'REVERSED', reversal_entry_id = ?::uuid, reversed_by = ?::uuid
                                    WHERE id = ?::uuid""", reversal, operator, payment)
+                sql(connection, """INSERT INTO outbox_events (event_id, aggregate_type, aggregate_id, event_type, payload)
+                                   VALUES (?::uuid, 'transfer', ?::uuid, 'transfer.posted', '{}'::jsonb),
+                                          (?::uuid, 'transfer', ?::uuid, 'transfer.reversed', '{}'::jsonb)""",
+                        UUID.randomUUID(), payment, UUID.randomUUID(), payment)
                 connection.commit()
             } catch (Exception e) {
                 connection.rollback()

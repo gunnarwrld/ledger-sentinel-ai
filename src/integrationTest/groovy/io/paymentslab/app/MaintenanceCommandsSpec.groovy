@@ -69,7 +69,7 @@ class MaintenanceCommandsSpec extends Specification {
 
         then:
         first == 0
-        clean.toString("UTF-8") == ""
+        clean.toString("UTF-8").readLines().any { it.startsWith("trial EUR ") }
         second == 1
         dirty.toString("UTF-8").readLines().any { it.startsWith("I11 ") && it.contains(entry.toString()) }
 

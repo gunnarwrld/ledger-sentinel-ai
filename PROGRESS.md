@@ -111,6 +111,15 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2026-12-31 · Extend invariant checks and check-invariants (#24)
+
+**InvariantCheckerSpec, CheckInvariantsCommandSpec, MaintenanceCommandsSpec, FraudUpgradeSpec and JournalActorMigrationSpec VERIFIED.** This work is proposed, not decided.
+
+I12 already checked posted amounts. Added the reversal-link check, I13 for missing outbox events, a per-currency trial balance, `--json`, and a REPEATABLE READ READ ONLY snapshot for the command. CLOSED is a status, but accounts can be closed with a balance today, so that check was left out.
+
+- Red: `integrationTest --tests '*InvariantCheckerSpec' --tests '*CheckInvariantsCommandSpec'`, 16 tests, 6 failed. I12b and I13 were not reported; `trialBalance` and the `--json` command signature were missing.
+- Green: those specs plus MaintenanceCommandsSpec, FraudUpgradeSpec and JournalActorMigrationSpec, all passed. Upgrade fixtures now insert the outbox rows I13 requires.
+
 ### 2026-12-31 · Fail fast Redis reconnects in RedisVelocityStore (#29)
 
 **RedisVelocityStoreSpec, RedisVelocitySpec and FraudOutageSpec VERIFIED.** This work is proposed, not decided.
