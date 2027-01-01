@@ -70,8 +70,6 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
   `create-caller`'s logic is covered by `CreateCallerCommandSpec`.
 - `create-caller` prints the new key on stdout (logs go to stderr). Don't run it where stdout is
   collected as logs, such as a Kubernetes Job. A `--key-file` option is planned for Phase 5 (T24).
-- Statements don't return `Entry.transferId` yet (the ledger can't read payments; the API would need a
-  second lookup).
 - `InvariantChecker` now also checks I12: a POSTED or REVERSED payment's entry has two postings that
   move exactly the payment's amount from source to destination. It still does not check that every
   POSTED payment has been delivered; that would fail every spec that does not run the relay.
@@ -111,6 +109,14 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2027-01-01 · Transfer ids on statements (#31)
+
+**AccountApiSpec and OpenApiContractSpec, all passed.**
+
+`GET /v1/accounts/{accountId}/entries` returns `transferId` on TRANSFER and REVERSAL lines and null on FUNDING. The ledger module still does not read payments: the API makes one lookup for the page.
+
+- Proposed, open for the owner: the receiver sees the id too, although `GET /v1/transfers/{transferId}` stays 404 for them. The id is random and says nothing else.
+
 ### 2027-01-01 · Operator account lifecycle with zero-balance close and audit trail (#23)
 
 **AccountStatusSpec, AccountLifecycleApiSpec, MigrationSpec, RuntimeRoleSpec, LedgerGuardsSpec, InvariantCheckerSpec, OpenApiContractSpec, AuthApiSpec, LedgerServiceSpec, ReversalApiSpec, FundingApiSpec, TransferApiSpec, IdempotencyApiSpec and LedgerModelSpec (seed 17) VERIFIED.** This work is proposed, not decided.
@@ -119,6 +125,7 @@ V14 adds CHECKs so CLOSED needs a zero balance and SYSTEM stays ACTIVE, plus app
 
 - Red: `test --tests '*AccountStatusSpec'` failed to compile (`AccountStatus` missing).
 - Green: those specs listed above, all passed. LedgerModelSpec seed 17 passed.
+- Added after a review: status events have their own sequence. Ordered by transaction time, a change that had to wait for the account lock came before the change it waited for, and I15 reported a healthy account.
 
 ### 2027-01-01 · API key lifecycle: revoke, rotate, last_used_at, optional expiry (#18)
 

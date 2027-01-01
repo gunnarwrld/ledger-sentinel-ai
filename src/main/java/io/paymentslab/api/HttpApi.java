@@ -571,8 +571,13 @@ public final class HttpApi {
         // One row more than the page tells us whether another page exists.
         List<StatementLine> rows = accounts.statement(db, accountId, before, limit + 1);
         List<StatementLine> page = rows.subList(0, Math.min(limit, rows.size()));
+        // Ledger reads stay off payments; one batched lookup fills transferId for this page.
+        Map<UUID, UUID> transferIds = transfers.transferIdsByEntry(
+                db, page.stream().map(StatementLine::journalEntryId).toList());
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("items", page.stream().map(HttpApi::entryBody).toList());
+        body.put("items", page.stream()
+                .map(line -> entryBody(line, transferIds.get(line.journalEntryId())))
+                .toList());
         body.put("nextCursor", rows.size() > limit ? EntryCursor.encode(page.get(page.size() - 1).postingId()) : null);
         return ok(response, body);
     }
@@ -651,10 +656,11 @@ public final class HttpApi {
         return body;
     }
 
-    private static Map<String, Object> entryBody(StatementLine line) {
+    private static Map<String, Object> entryBody(StatementLine line, UUID transferId) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("journalEntryId", line.journalEntryId().toString());
         body.put("kind", line.kind().name());
+        body.put("transferId", transferId == null ? null : transferId.toString());
         body.put("amountMinor", line.amountMinor());
         body.put("currency", line.currency());
         body.put("createdAt", timestamp(line.createdAt()));

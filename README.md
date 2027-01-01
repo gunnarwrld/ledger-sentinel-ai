@@ -150,7 +150,7 @@ The CI run of `main` at 4f82447 passed 650 specs: 221 unit and 429 integration, 
 - Authentication is an API key per caller, with rotate and revoke ([ADR 0008](docs/adr/0008-minimal-api-key-auth-in-phase-2.md)). A fuller audit trail is planned for Phase 5.
 - `GET /metrics` needs no key and is meant for an internal network only. Fraud decisions per rule and the age of the outbox are not measured yet.
 - There are no benchmarks yet; throughput is measured in Phase 6.
-- Statements don't return the transfer id of an entry yet. More gaps are listed under "Current known gaps" in [PROGRESS.md](PROGRESS.md).
+- More gaps are listed under "Current known gaps" in [PROGRESS.md](PROGRESS.md).
 
 ## License
 

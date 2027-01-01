@@ -59,6 +59,7 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | T9: no API key in any log line, with our loggers at TRACE (requests and `create-caller`) | `AuthApiSpec`, `CreateCallerCommandSpec` | integration | VERIFIED |
 | T8: the owner reads balance and status in the contract's shape; another customer, an operator, the SYSTEM account and a non-UUID id all get the same 404 body as an unknown id, on both account routes | `AccountApiSpec` | integration | VERIFIED (mutation-checked) |
 | Statement: newest first, signed per account, with kinds and entry ids; empty statement; a page walk has no duplicates or gaps; pages stay stable while postings arrive (keyset, not offset); default limit 50; limits 1 and 200 accepted; 13 invalid limit/cursor queries → 400 naming every bad field; a padded cursor the pager never emits → 400 VALIDATION_FAILED | `AccountApiSpec` | integration | VERIFIED (page boundary mutation-checked); padded-cursor case VERIFIED in CI |
+| Statement `transferId` is the payment UUID on TRANSFER and REVERSAL lines and null on FUNDING; both account sides see it; the receiver still gets 404 on GET of that transfer | `AccountApiSpec` | integration | VERIFIED |
 | T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id; a `StackOverflowError` inside a route → the same generic 500, with no stack text in the body and the stack in the log under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | T16: POST `Content-Length` above 16 KiB → 413 `CONTENT_TOO_LARGE`, `Connection: close`, nothing stored; a chunked POST → 411 `LENGTH_REQUIRED`; a body of exactly 16 KiB is parsed (400, not 413) | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | `create-caller`: the key is printed once and works; only its SHA-256 hash is stored; taken and malformed names are refused with nothing stored; `Created.toString()` redacts the key | `CreateCallerCommandSpec` | integration | VERIFIED |
@@ -212,17 +213,6 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | V11 back-fills TRANSFER from `payments.caller_id` and REVERSAL from `payments.reversed_by`; old FUNDING rows stay NULL; append-only triggers stay enabled. The V6 data also passes V7–V10 (populated upgrade across the stack): V8 rebuilds the API funding's `fundings` row from its snapshot, and the whole `InvariantChecker` list is clean, including I11 for a pre-V8 funding with no snapshot | `JournalActorMigrationSpec` | integration | VERIFIED (local PostgreSQL 16) |
 | A funding posted between V7 and V11 (no actor column yet) is not reported by I9b after the upgrade (fails with a V7 cutoff) | `JournalActorMigrationSpec` | integration | VERIFIED (local PostgreSQL 16) |
 | I11 and I9b exempt only the ids V8 (`fundings_without_key`) and V11 (`journal_entries_without_actor`) recorded: a matched legacy funding whose row is lost (before V11 with its snapshot purged, or after V11) is reported while the unkeyed one stays exempt; an entry backdated to 2000 is reported (FUNDING without its row; no actor after the constraint is dropped, also reported as a missing constraint); the answer is the same in session zones UTC−12 and UTC+14 and without the V8/V11 history rows; missing evidence tables are reported and exempt nothing; a V7 writer's funding on V8 (purge never enabled) gets its row from V11 and every invariant holds. All six fail on the round-2 date cutoffs | `UpgradeEvidenceSpec` | integration | VERIFIED (local PostgreSQL 16) |
-
-## Account lifecycle (issue #23)
-
-| Requirement | Spec | Level | Status |
-|---|---|---|---|
-| Status transitions: ACTIVE and FROZEN may swap or close; CLOSED is terminal; same-status is refused | `AccountStatusSpec` | unit | VERIFIED |
-| Operators freeze, unfreeze and close; customers get 403; close with money is 409 `ACCOUNT_BALANCE_NOT_ZERO`; SYSTEM stays ACTIVE; freeze declines transfers; reversal of a prior transfer still works on FROZEN; replay does not duplicate events; reason is stored and not logged | `AccountLifecycleApiSpec` | integration | VERIFIED |
-| Closing while a transfer into the account runs never leaves CLOSED with money and never 500 | `AccountLifecycleApiSpec` | integration | VERIFIED |
-| CHECK: CLOSED requires zero balance; SYSTEM stays ACTIVE; `account_status_events` is append-only | `MigrationSpec`, `LedgerGuardsSpec` | integration | VERIFIED |
-| Last status event agrees with `accounts.status`; accounts without events are ACTIVE | `InvariantCheckerSpec` | integration | VERIFIED |
-| `payments_app` can `UPDATE accounts.status` and insert events, not update or delete them | `RuntimeRoleSpec` | integration | VERIFIED |
 
 ## Account lifecycle (issue #23)
 

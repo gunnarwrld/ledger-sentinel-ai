@@ -563,14 +563,14 @@ components:
         updatedAt: { type: string, format: date-time }
     Entry:
       type: object
-      required: [journalEntryId, kind, amountMinor, currency, createdAt]
+      required: [journalEntryId, kind, transferId, amountMinor, currency, createdAt]
       properties:
         journalEntryId: { type: string, format: uuid }
         kind: { type: string, enum: [FUNDING, TRANSFER, REVERSAL] }
         transferId:
           type: [string, "null"]
           format: uuid
-          description: The transfer that created this entry. Not returned yet; planned once statements need it.
+          description: The payment that created this TRANSFER or REVERSAL entry. Null on FUNDING. The receiver sees the id here even though GET /v1/transfers/{id} stays 404 for them.
         amountMinor:
           type: integer
           format: int64

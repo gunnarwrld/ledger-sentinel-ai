@@ -23,10 +23,13 @@ import io.paymentslab.outbox.OutboxWriter;
 import io.paymentslab.platform.FaultInjector;
 import java.io.UncheckedIOException;
 import java.time.format.DateTimeFormatter;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.jooq.DSLContext;
 import org.jooq.exception.DataAccessException;
@@ -205,6 +208,34 @@ public final class TransferService {
     /** Any transfer; for operators. */
     public Optional<Transfer> findAny(DSLContext db, UUID transferId) {
         return db.selectFrom(PAYMENTS).where(PAYMENTS.ID.eq(transferId)).fetchOptional(TransferService::toTransfer);
+    }
+
+    /**
+     * Payment ids for the journal entries on one statement page. One query for the whole page.
+     * FUNDING entries have no payment, so they are absent from the map. V5 unique indexes cover
+     * both {@code journal_entry_id} and {@code reversal_entry_id}.
+     */
+    public Map<UUID, UUID> transferIdsByEntry(DSLContext db, Collection<UUID> entryIds) {
+        if (entryIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<UUID> wanted = Set.copyOf(entryIds);
+        Map<UUID, UUID> found = new HashMap<>();
+        db.select(PAYMENTS.ID, PAYMENTS.JOURNAL_ENTRY_ID, PAYMENTS.REVERSAL_ENTRY_ID)
+                .from(PAYMENTS)
+                .where(PAYMENTS.JOURNAL_ENTRY_ID.in(wanted).or(PAYMENTS.REVERSAL_ENTRY_ID.in(wanted)))
+                .forEach(row -> {
+                    UUID paymentId = row.get(PAYMENTS.ID);
+                    UUID posted = row.get(PAYMENTS.JOURNAL_ENTRY_ID);
+                    UUID reversed = row.get(PAYMENTS.REVERSAL_ENTRY_ID);
+                    if (posted != null && wanted.contains(posted)) {
+                        found.put(posted, paymentId);
+                    }
+                    if (reversed != null && wanted.contains(reversed)) {
+                        found.put(reversed, paymentId);
+                    }
+                });
+        return found;
     }
 
     private Transfer store(
