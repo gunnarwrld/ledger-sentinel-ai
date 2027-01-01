@@ -184,9 +184,9 @@ class IdempotencyApiSpec extends Specification {
         given:
         def account = newAccount()
         def key = newKey()
-        db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", account)
+        LedgerFixtures.setStatus(db.dsl, account, "FROZEN")
         def refused = fund(operator, key, funding(account, 3_00))
-        db.dsl.execute("UPDATE accounts SET status = 'ACTIVE' WHERE id = ?::uuid", account)
+        LedgerFixtures.setStatus(db.dsl, account, "ACTIVE")
 
         when:
         def retried = fund(operator, key, funding(account, 3_00))

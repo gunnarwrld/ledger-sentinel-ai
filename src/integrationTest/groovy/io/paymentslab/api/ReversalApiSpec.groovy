@@ -193,8 +193,16 @@ class ReversalApiSpec extends Specification {
         def source = fundedAccount(alice, 100_00)
         def destination = LedgerFixtures.accountFor(db.dsl, bob.id)
         def posted = postTransfer(alice, source, destination, 40_00)
-        setStatus(side == "source" ? source : destination, "CLOSED")
+        def target = side == "source" ? source : destination
+        def other = side == "source" ? destination : source
+        def drainOwner = side == "source" ? alice : bob
+        if (balance(target) > 0) {
+            postTransfer(drainOwner, target, other, balance(target) as int)
+        }
+        setStatus(target, "CLOSED")
         def before = counts()
+        def sourceAfterDrain = balance(source)
+        def destAfterDrain = balance(destination)
 
         when:
         def response = reverse(operator, posted.id)
@@ -204,8 +212,8 @@ class ReversalApiSpec extends Specification {
         json(response).code == "ACCOUNT_NOT_ACTIVE"
         counts() == before
         statusOf(posted.id) == "POSTED"
-        balance(source) == 60_00
-        balance(destination) == 40_00
+        balance(source) == sourceAfterDrain
+        balance(destination) == destAfterDrain
 
         where:
         side << ["source", "destination"]
@@ -410,7 +418,7 @@ class ReversalApiSpec extends Specification {
     }
 
     private void setStatus(UUID account, String status) {
-        db.dsl.execute("UPDATE accounts SET status = ? WHERE id = ?::uuid", status, account)
+        LedgerFixtures.setStatus(db.dsl, account, status)
     }
 
     private long balance(UUID account) {

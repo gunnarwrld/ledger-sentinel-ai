@@ -111,6 +111,15 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2027-01-01 · Operator account lifecycle with zero-balance close and audit trail (#23)
+
+**AccountStatusSpec, AccountLifecycleApiSpec, MigrationSpec, RuntimeRoleSpec, LedgerGuardsSpec, InvariantCheckerSpec, OpenApiContractSpec, AuthApiSpec, LedgerServiceSpec, ReversalApiSpec, FundingApiSpec, TransferApiSpec, IdempotencyApiSpec and LedgerModelSpec (seed 17) VERIFIED.** This work is proposed, not decided.
+
+V14 adds CHECKs so CLOSED needs a zero balance and SYSTEM stays ACTIVE, plus append-only `account_status_events`. Operators change status through `POST /v1/admin/accounts/{accountId}/status`. The account row is locked with `FOR NO KEY UPDATE`. The reason is stored, not logged, and not put in the outbox. Proposed: response includes `previousStatus` and `reason`. Run `check-invariants` before migrating a database that already has CLOSED rows with money.
+
+- Red: `test --tests '*AccountStatusSpec'` failed to compile (`AccountStatus` missing).
+- Green: those specs listed above, all passed. LedgerModelSpec seed 17 passed.
+
 ### 2027-01-01 · API key lifecycle: revoke, rotate, last_used_at, optional expiry (#18)
 
 **ApiKeyCommandOptionsSpec, ApiKeyLifecycleApiSpec, ApiKeysMigrationSpec, AuthApiSpec, CreateCallerCommandSpec, RuntimeRoleSpec, FraudUpgradeSpec, OpenApiContractSpec and MigrationSpec VERIFIED.** This work is proposed, not decided.

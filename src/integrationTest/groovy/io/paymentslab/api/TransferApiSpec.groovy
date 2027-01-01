@@ -137,7 +137,7 @@ class TransferApiSpec extends Specification {
         given:
         def source = fundedAccount(alice, 10_00)
         def destination = LedgerFixtures.accountFor(db.dsl, bob.id)
-        db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", side == "source" ? source : destination)
+        LedgerFixtures.setStatus(db.dsl, side == "source" ? source : destination, "FROZEN")
 
         when:
         def declined = json(transfer(alice, newKey(), body(source, destination, 1_00)))

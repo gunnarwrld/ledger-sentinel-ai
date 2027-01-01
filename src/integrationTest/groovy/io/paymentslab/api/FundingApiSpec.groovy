@@ -35,7 +35,7 @@ class FundingApiSpec extends Specification {
         alice = CallerFixtures.customer(db.dsl)
         aliceAccount = LedgerFixtures.accountFor(db.dsl, alice.id)
         frozenAccount = LedgerFixtures.accountFor(db.dsl, alice.id)
-        db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", frozenAccount)
+        LedgerFixtures.setStatus(db.dsl, frozenAccount, "FROZEN")
     }
 
     def cleanupSpec() {

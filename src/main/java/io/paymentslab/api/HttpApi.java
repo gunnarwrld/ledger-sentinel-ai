@@ -5,12 +5,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.paymentslab.fraud.FraudLimits;
 import io.paymentslab.fraud.FraudScreen;
 import io.paymentslab.fraud.RedisVelocityStore;
+import io.paymentslab.ledger.AccountBalanceNotZeroException;
+import io.paymentslab.ledger.AccountLifecycleService;
 import io.paymentslab.ledger.AccountNotActiveException;
 import io.paymentslab.ledger.AccountNotFoundException;
 import io.paymentslab.ledger.AccountOpening;
 import io.paymentslab.ledger.AccountQueries;
 import io.paymentslab.ledger.AccountQueries.AccountView;
 import io.paymentslab.ledger.AccountQueries.StatementLine;
+import io.paymentslab.ledger.AccountStateTransitionException;
+import io.paymentslab.ledger.AccountStatus;
 import io.paymentslab.ledger.FundingService;
 import io.paymentslab.ledger.InsufficientFundsException;
 import io.paymentslab.ledger.LedgerService;
@@ -89,12 +93,15 @@ public final class HttpApi {
     private static final String CREATE_TRANSFER = "transfer.create";
     private static final String REVERSE_TRANSFER = "transfer.reverse";
     private static final String REVIEW_TRANSFER = "transfer.review";
+    private static final String CHANGE_ACCOUNT_STATUS = "account.status";
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[!-~]{8,255}");
     private static final Set<String> OPEN_ACCOUNT_FIELDS = Set.of("currency");
     private static final Set<String> FUNDING_FIELDS = Set.of("accountId", "amountMinor", "currency");
     private static final Set<String> TRANSFER_FIELDS =
             Set.of("sourceAccountId", "destinationAccountId", "amountMinor", "currency", "reference");
     private static final Set<String> REVIEW_FIELDS = Set.of("decision", "note");
+    private static final Set<String> ACCOUNT_STATUS_FIELDS = Set.of("status", "reason");
+    private static final List<String> ACCOUNT_STATUSES = List.of("ACTIVE", "FROZEN", "CLOSED");
     private static final List<String> REVIEW_DECISIONS = List.of("APPROVE", "DECLINE");
     /** Templates used as metric labels. A raw URI would put account and transfer ids in Prometheus. */
     private static final List<String> ROUTE_TEMPLATES = List.of(
@@ -108,9 +115,11 @@ public final class HttpApi {
             "/v1/transfers",
             "/v1/transfers/{transferId}",
             "/v1/transfers/{transferId}/reversal",
-            "/v1/admin/reviews/{transferId}");
+            "/v1/admin/reviews/{transferId}",
+            "/v1/admin/accounts/{accountId}/status");
     private static final int MAX_REFERENCE = 140;
     private static final int MAX_REVIEW_NOTE = 500;
+    private static final int MAX_STATUS_REASON = 200;
 
     private final Service http;
     private final String bindAddress;
@@ -121,6 +130,7 @@ public final class HttpApi {
     private final Callers callers = new Callers();
     private final AccountQueries accounts = new AccountQueries();
     private final AccountOpening accountOpening = new AccountOpening();
+    private final AccountLifecycleService accountLifecycle = new AccountLifecycleService();
     private final FundingService funding = new FundingService(new LedgerService());
     private final Idempotency idempotency;
     private final TransferService transfers;
@@ -215,6 +225,7 @@ public final class HttpApi {
         http.get("/v1/transfers/:transferId", guarded((Route) this::getTransfer));
         http.post("/v1/transfers/:transferId/reversal", guarded((Route) this::reverseTransfer));
         http.post("/v1/admin/reviews/:transferId", guarded((Route) this::decideReview));
+        http.post("/v1/admin/accounts/:accountId/status", guarded((Route) this::changeAccountStatus));
 
         http.notFound((request, response) -> {
             response.type(PROBLEM_JSON);
@@ -236,6 +247,10 @@ public final class HttpApi {
                         "The transfer's caller doesn't own its source account. Decline it instead.")));
         http.exception(InvalidStateTransitionException.class,
                 (e, request, response) -> problem(request, response, ApiException.invalidStateTransition()));
+        http.exception(AccountStateTransitionException.class,
+                (e, request, response) -> problem(request, response, ApiException.accountInvalidStateTransition()));
+        http.exception(AccountBalanceNotZeroException.class,
+                (e, request, response) -> problem(request, response, ApiException.accountBalanceNotZero()));
         http.exception(ContentionException.class, (e, request, response) -> {
             log.warn("transaction retries exhausted", e);
             problem(request, response, ApiException.contention());
@@ -474,6 +489,34 @@ public final class HttpApi {
         return respond(response, result);
     }
 
+    /** Operators only. The reason is stored, never logged and never put in the outbox event. */
+    private Object changeAccountStatus(Request request, Response response) {
+        Caller caller = requireRole(request, CallerRole.OPERATOR);
+        UUID accountId = CanonicalUuid.parse(request.params("accountId")).orElseThrow(ApiException::notFound);
+        List<Problem.FieldError> errors = new ArrayList<>();
+        String key = idempotencyKey(request, errors);
+        RequestBody body = RequestBody.parse(request.body(), ACCOUNT_STATUS_FIELDS, errors);
+        String status = body.oneOf("status", ACCOUNT_STATUSES);
+        String reason = body.requiredText("reason", MAX_STATUS_REASON);
+        if (!errors.isEmpty()) {
+            throw ApiException.validation(errors);
+        }
+        byte[] fingerprint = RequestFingerprint.of(CHANGE_ACCOUNT_STATUS)
+                .add(accountId).add(status).add(reason).hash();
+        Idempotency.Result result = idempotency.execute(
+                new Idempotency.Request(caller.id(), CHANGE_ACCOUNT_STATUS, key, fingerprint),
+                tx -> {
+                    try {
+                        AccountLifecycleService.Change changed = accountLifecycle.changeStatus(
+                                tx, accountId, AccountStatus.valueOf(status), reason, caller.id());
+                        return new Idempotency.Completed(200, write(statusBody(changed)), changed.accountId());
+                    } catch (AccountNotFoundException missing) {
+                        throw ApiException.notFound();
+                    }
+                });
+        return respond(response, result);
+    }
+
     /**
      * Changes a transfer under its idempotency key and counts the outcome once the transaction has
      * committed. An attempt that rolled back and a replay change nothing, so neither is counted.
@@ -595,6 +638,16 @@ public final class HttpApi {
         body.put("status", account.status());
         body.put("balanceMinor", account.balanceMinor());
         body.put("createdAt", timestamp(account.createdAt()));
+        return body;
+    }
+
+    private static Map<String, Object> statusBody(AccountLifecycleService.Change change) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("accountId", change.accountId().toString());
+        body.put("previousStatus", change.previousStatus().name());
+        body.put("status", change.status().name());
+        body.put("reason", change.reason());
+        body.put("updatedAt", timestamp(change.updatedAt()));
         return body;
     }
 

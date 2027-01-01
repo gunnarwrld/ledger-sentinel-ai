@@ -208,6 +208,21 @@ class InvariantCheckerSpec extends Specification {
         found.any { it.invariant() == "I12" && it.detail().contains(payment.toString()) }
     }
 
+    def "reports an account whose last status event disagrees with accounts.status"() {
+        given:
+        def operator = caller(db.dsl)
+        db.dsl.execute("""INSERT INTO account_status_events
+                (id, account_id, previous_status, new_status, reason, actor_id)
+                VALUES (?::uuid, ?::uuid, 'ACTIVE', 'FROZEN', 'mismatch', ?::uuid)""",
+                UUID.randomUUID(), alice, operator)
+
+        when:
+        def found = invariants.check(db.dsl)
+
+        then:
+        found.any { it.detail().contains(alice.toString()) }
+    }
+
     def "reports a posted payment that has no transfer.posted outbox event (I13)"() {
         given:
         db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }

@@ -29,6 +29,13 @@ once. Repeating a revoke does not move the first timestamp. Names in `callers` a
 An older program running beside this one still authenticates against `callers.api_key_hash` and
 would still accept a revoked key.
 
+## Account status
+
+`POST /v1/admin/accounts/{accountId}/status` freezes, unfreezes or closes a customer account.
+Closing needs a zero balance. The SYSTEM funding account stays ACTIVE. Before migrating a database
+that already has CLOSED rows, run `check-invariants`: a CLOSED account that still holds money fails
+the V14 CHECK and stops the migration.
+
 ## Idempotency purge
 
 Snapshots are kept for 7 days.

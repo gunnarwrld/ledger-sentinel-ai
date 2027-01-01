@@ -108,6 +108,24 @@ class MigrationSpec extends Specification {
         e.sqlState() == CHECK_VIOLATION
     }
 
+    def "a CLOSED account must have a zero balance"() {
+        when:
+        insertAccount(kind: "CUSTOMER", hasOwner: true, status: "CLOSED", balance: 1L)
+
+        then:
+        def e = thrown(DataAccessException)
+        e.sqlState() == CHECK_VIOLATION
+    }
+
+    def "the SYSTEM account must stay ACTIVE"() {
+        when:
+        db.execute("UPDATE accounts SET status = 'FROZEN' WHERE kind = 'SYSTEM'")
+
+        then:
+        def e = thrown(DataAccessException)
+        e.sqlState() == CHECK_VIOLATION
+    }
+
     private UUID insertCaller(String role) {
         def caller = db.newRecord(CALLERS)
         caller.id = UUID.randomUUID()

@@ -62,6 +62,9 @@ class RuntimeRoleSpec extends Specification {
         "UPDATE api_keys.revoked_at"               | "permission denied"  | "UPDATE api_keys SET revoked_at = now()"
         "UPDATE api_keys.expires_at"               | "permission denied"  | "UPDATE api_keys SET expires_at = now()"
         "UPDATE api_keys.key_hash"                 | "permission denied"  | "UPDATE api_keys SET key_hash = decode('00', 'hex')"
+        "UPDATE account_status_events"             | "permission denied"  | "UPDATE account_status_events SET reason = 'no'"
+        "DELETE FROM account_status_events"        | "permission denied"  | "DELETE FROM account_status_events"
+        "UPDATE accounts.kind"                     | "permission denied"  | "UPDATE accounts SET kind = kind"
     }
 
     def "payments_app can update review metadata columns"() {
@@ -76,6 +79,15 @@ class RuntimeRoleSpec extends Specification {
         when:
         appDb.execute("SELECT id, caller_id, key_hash, created_at, expires_at, revoked_at, last_used_at FROM api_keys WHERE false")
         appDb.execute("UPDATE api_keys SET last_used_at = last_used_at WHERE false")
+
+        then:
+        noExceptionThrown()
+    }
+
+    def "payments_app can update accounts.status and insert account_status_events"() {
+        when:
+        appDb.execute("UPDATE accounts SET status = status WHERE false")
+        appDb.execute("SELECT id FROM account_status_events WHERE false")
 
         then:
         noExceptionThrown()

@@ -213,4 +213,26 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | A funding posted between V7 and V11 (no actor column yet) is not reported by I9b after the upgrade (fails with a V7 cutoff) | `JournalActorMigrationSpec` | integration | VERIFIED (local PostgreSQL 16) |
 | I11 and I9b exempt only the ids V8 (`fundings_without_key`) and V11 (`journal_entries_without_actor`) recorded: a matched legacy funding whose row is lost (before V11 with its snapshot purged, or after V11) is reported while the unkeyed one stays exempt; an entry backdated to 2000 is reported (FUNDING without its row; no actor after the constraint is dropped, also reported as a missing constraint); the answer is the same in session zones UTC−12 and UTC+14 and without the V8/V11 history rows; missing evidence tables are reported and exempt nothing; a V7 writer's funding on V8 (purge never enabled) gets its row from V11 and every invariant holds. All six fail on the round-2 date cutoffs | `UpgradeEvidenceSpec` | integration | VERIFIED (local PostgreSQL 16) |
 
+## Account lifecycle (issue #23)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| Status transitions: ACTIVE and FROZEN may swap or close; CLOSED is terminal; same-status is refused | `AccountStatusSpec` | unit | VERIFIED |
+| Operators freeze, unfreeze and close; customers get 403; close with money is 409 `ACCOUNT_BALANCE_NOT_ZERO`; SYSTEM stays ACTIVE; freeze declines transfers; reversal of a prior transfer still works on FROZEN; replay does not duplicate events; reason is stored and not logged | `AccountLifecycleApiSpec` | integration | VERIFIED |
+| Closing while a transfer into the account runs never leaves CLOSED with money and never 500 | `AccountLifecycleApiSpec` | integration | VERIFIED |
+| CHECK: CLOSED requires zero balance; SYSTEM stays ACTIVE; `account_status_events` is append-only | `MigrationSpec`, `LedgerGuardsSpec` | integration | VERIFIED |
+| Last status event agrees with `accounts.status`; accounts without events are ACTIVE | `InvariantCheckerSpec` | integration | VERIFIED |
+| `payments_app` can `UPDATE accounts.status` and insert events, not update or delete them | `RuntimeRoleSpec` | integration | VERIFIED |
+
+## Account lifecycle (issue #23)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| Status transitions: ACTIVE and FROZEN may swap or close; CLOSED is terminal; same-status is refused | `AccountStatusSpec` | unit | VERIFIED |
+| Operators freeze, unfreeze and close; customers get 403; close with money is 409 `ACCOUNT_BALANCE_NOT_ZERO`; SYSTEM stays ACTIVE; freeze declines transfers; reversal of a prior transfer still works on FROZEN; replay does not duplicate events; reason is stored and not logged | `AccountLifecycleApiSpec` | integration | VERIFIED |
+| Closing while a transfer into the account runs never leaves CLOSED with money and never 500 | `AccountLifecycleApiSpec` | integration | VERIFIED |
+| CHECK: CLOSED requires zero balance; SYSTEM stays ACTIVE; `account_status_events` is append-only | `MigrationSpec`, `LedgerGuardsSpec` | integration | VERIFIED |
+| Last status event agrees with `accounts.status`; accounts without events are ACTIVE | `InvariantCheckerSpec` | integration | VERIFIED |
+| `payments_app` can `UPDATE accounts.status` and insert events, not update or delete them | `RuntimeRoleSpec` | integration | VERIFIED |
+
 Phases 5 and 6 are listed in DESIGN §12 and get rows here when each phase starts.

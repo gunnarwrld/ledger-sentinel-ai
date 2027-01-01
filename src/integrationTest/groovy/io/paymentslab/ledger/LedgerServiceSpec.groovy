@@ -5,6 +5,7 @@ import static io.paymentslab.db.Tables.POSTINGS
 import static io.paymentslab.support.LedgerFixtures.balance
 import static io.paymentslab.support.LedgerFixtures.caller
 import static io.paymentslab.support.LedgerFixtures.customerAccount
+import static io.paymentslab.support.LedgerFixtures.setStatus
 
 import io.paymentslab.money.Money
 import io.paymentslab.money.TransferAmount
@@ -127,7 +128,7 @@ class LedgerServiceSpec extends Specification {
         def alice = customerAccount(db.dsl)
         def bob = customerAccount(db.dsl)
         db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(10_00, EUR)) }
-        db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", bob)
+        setStatus(db.dsl, bob, "FROZEN")
 
         when:
         db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 1_00)) }
@@ -205,7 +206,7 @@ class LedgerServiceSpec extends Specification {
         def bob = customerAccount(db.dsl)
         db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 40_00)) }
-        db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", bob)
+        setStatus(db.dsl, bob, "FROZEN")
 
         when:
         db.inTransaction { tx -> ledger.reverse(tx, original.entryId(), actor) }
@@ -222,7 +223,8 @@ class LedgerServiceSpec extends Specification {
         def bob = customerAccount(db.dsl)
         db.inTransaction { tx -> funding.fund(tx, actor, alice, TransferAmount.of(100_00, EUR)) }
         def original = db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, alice, bob, 40_00)) }
-        db.dsl.execute("UPDATE accounts SET status = 'CLOSED' WHERE id = ?::uuid", bob)
+        db.inTransaction { tx -> ledger.post(tx, entry(EntryKind.TRANSFER, bob, alice, 40_00)) }
+        setStatus(db.dsl, bob, "CLOSED")
         def entriesBefore = db.dsl.fetchCount(JOURNAL_ENTRIES)
 
         when:
@@ -232,7 +234,7 @@ class LedgerServiceSpec extends Specification {
         def e = thrown(AccountNotActiveException)
         e.accountId() == bob
         db.dsl.fetchCount(JOURNAL_ENTRIES) == entriesBefore
-        balance(db.dsl, bob) == 40_00
+        balance(db.dsl, bob) == 0
     }
 
     def "a reversal the receiver can't cover is refused before anything is written"() {
