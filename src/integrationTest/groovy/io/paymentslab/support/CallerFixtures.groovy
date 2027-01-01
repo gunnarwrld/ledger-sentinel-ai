@@ -38,9 +38,19 @@ final class CallerFixtures {
     private static TestCaller create(DSLContext db, String role) {
         def id = UUID.randomUUID()
         def key = newKey()
+        def hash = sha256(key)
         db.execute("INSERT INTO callers (id, name, role, api_key_hash) VALUES (?::uuid, ?, ?, ?)",
-                id, "${role.toLowerCase()}-$id".toString(), role, sha256(key))
+                id, "${role.toLowerCase()}-$id".toString(), role, hash)
+        insertApiKeyIfPresent(db, id, hash)
         new TestCaller(id, role, key)
+    }
+
+    /** Upgrade specs insert callers before V13. After V13 the lookup reads api_keys, so write both. */
+    static void insertApiKeyIfPresent(DSLContext db, UUID callerId, byte[] hash) {
+        if (db.fetchValue("SELECT to_regclass('api_keys')") != null) {
+            db.execute("INSERT INTO api_keys (id, caller_id, key_hash) VALUES (?::uuid, ?::uuid, ?)",
+                    UUID.randomUUID(), callerId, hash)
+        }
     }
 
     static final class TestCaller {

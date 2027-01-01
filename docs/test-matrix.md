@@ -62,6 +62,7 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id; a `StackOverflowError` inside a route → the same generic 500, with no stack text in the body and the stack in the log under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | T16: POST `Content-Length` above 16 KiB → 413 `CONTENT_TOO_LARGE`, `Connection: close`, nothing stored; a chunked POST → 411 `LENGTH_REQUIRED`; a body of exactly 16 KiB is parsed (400, not 413) | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | `create-caller`: the key is printed once and works; only its SHA-256 hash is stored; taken and malformed names are refused with nothing stored; `Created.toString()` redacts the key | `CreateCallerCommandSpec` | integration | VERIFIED |
+| API key lifecycle: V13 backfills one `api_keys` row per caller; revoke, expire and unknown share the same 401; rotate with grace 0 and with a window; `last_used_at` at most once a minute; `payments_app` can select keys and update `last_used_at` only | `ApiKeysMigrationSpec`, `ApiKeyLifecycleApiSpec`, `RuntimeRoleSpec` | integration | VERIFIED |
 | The response validator itself rejects missing, undeclared, mistyped and out-of-enum values | `ContractSchemasSpec` | integration | VERIFIED |
 
 ## Phase 2, Slice 2c (implemented)

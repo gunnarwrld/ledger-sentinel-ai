@@ -5,7 +5,8 @@ How to run the database side of the service: roles, the idempotency purge, and u
 ## Database roles
 
 The Compose user `payments` is a superuser and owns the tables. It is only for migrations and
-`create-caller`. The API connects as `payments_app`, created by `docker/postgres-init/01-app-role.sql`.
+the caller and key commands (`create-caller`, `rotate-key`, `revoke-key`, `revoke-caller`,
+`list-keys`). The API connects as `payments_app`, created by `docker/postgres-init/01-app-role.sql`.
 That script runs only when the data directory is empty. On a volume created before this role existed,
 create the role in place before `migrate` (V7 grants to it), and keep the data:
 
@@ -15,6 +16,18 @@ docker compose exec postgres psql -U payments -d payments \
 ```
 
 Deleting the volume (`docker compose down -v`) also works, but only for throwaway local data.
+
+## API keys
+
+`create-caller` writes `callers` and `api_keys`. Authentication reads only `api_keys`.
+`list-keys --caller NAME` prints key ids and timestamps, never a key or a hash.
+`rotate-key --caller NAME [--grace-hours N]` prints the new key once on stdout. Default grace is
+24 hours, 0 is allowed, 720 is the maximum. Older live keys keep the earlier of their own expiry
+and now plus grace. `revoke-key --key-id UUID` and `revoke-caller --caller NAME` set `revoked_at`
+once. Repeating a revoke does not move the first timestamp. Names in `callers` are unique.
+
+An older program running beside this one still authenticates against `callers.api_key_hash` and
+would still accept a revoked key.
 
 ## Idempotency purge
 

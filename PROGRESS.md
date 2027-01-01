@@ -111,6 +111,15 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2027-01-01 · API key lifecycle: revoke, rotate, last_used_at, optional expiry (#18)
+
+**ApiKeyCommandOptionsSpec, ApiKeyLifecycleApiSpec, ApiKeysMigrationSpec, AuthApiSpec, CreateCallerCommandSpec, RuntimeRoleSpec, FraudUpgradeSpec, OpenApiContractSpec and MigrationSpec VERIFIED.** This work is proposed, not decided.
+
+V13 adds `api_keys` and copies one row per caller. Authentication reads only that table. Revoked, expired and unknown keys share the same 401. `rotate-key`, `revoke-key`, `revoke-caller` and `list-keys` run as the schema owner. `payments_app` can select keys and update only `last_used_at`. Proposed: default grace 24 hours, maximum 720; `last_used_at` at most once a minute, best-effort. `callers.api_key_hash` stays for one release. An older program beside this one would still accept a revoked key.
+
+- Red: `test --tests '*ApiKeyCommandOptionsSpec'` failed to compile (`RotateKeyCommand` missing).
+- Green: `test --tests '*ApiKeyCommandOptionsSpec' integrationTest --tests '*ApiKeyLifecycleApiSpec' --tests '*ApiKeysMigrationSpec' --tests '*AuthApiSpec' --tests '*CreateCallerCommandSpec' --tests '*RuntimeRoleSpec'`, all passed. Also FraudUpgradeSpec, UpgradeEvidenceSpec, JournalActorMigrationSpec, IdempotencyPurgeSpec, OpenApiContractSpec and MigrationSpec, all passed.
+
 ### 2027-01-01 · Request ids, JSON logs and Prometheus metrics (#22)
 
 **RequestIdsSpec, LogbackJsonSpec, ObservabilityApiSpec, AuthApiSpec, TransferApiSpec, AccountApiSpec, ErrorResponsesApiSpec, PoolExhaustionApiSpec, OpenApiContractSpec and CreateCallerCommandSpec VERIFIED.** This work is proposed, not decided.

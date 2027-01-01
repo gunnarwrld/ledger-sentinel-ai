@@ -17,6 +17,7 @@ final class LedgerFixtures {
         RANDOM.nextBytes(keyHash)
         db.execute("INSERT INTO callers (id, name, role, api_key_hash) VALUES (?::uuid, ?, ?, ?)",
                 callerId, "${role.toLowerCase()}-$callerId".toString(), role, keyHash)
+        CallerFixtures.insertApiKeyIfPresent(db, callerId, keyHash)
         callerId
     }
 
@@ -27,6 +28,7 @@ final class LedgerFixtures {
         RANDOM.nextBytes(keyHash)
         db.execute("INSERT INTO callers (id, name, role, api_key_hash) VALUES (?::uuid, ?, 'CUSTOMER', ?)",
                 callerId, "customer-$callerId".toString(), keyHash)
+        CallerFixtures.insertApiKeyIfPresent(db, callerId, keyHash)
         accountFor(db, callerId)
     }
 

@@ -330,15 +330,16 @@ public final class HttpApi {
 
     private Caller authenticate(Request request) {
         Optional<String> key = BearerToken.from(request.headers("Authorization"));
-        Optional<Caller> caller = key.flatMap(presented -> callers.findByApiKey(db, presented));
-        if (caller.isEmpty()) {
+        Optional<Callers.Authenticated> authenticated = key.flatMap(presented -> callers.authenticate(db, presented));
+        if (authenticated.isEmpty()) {
             // Never log the header or the key, not even part of it. The raw URI keeps any
             // encoded line breaks encoded.
             log.debug("authentication failed ({}) for {} {}",
                     key.isEmpty() ? "no bearer token" : "malformed or unknown key", request.requestMethod(), request.uri());
             throw ApiException.unauthenticated();
         }
-        return caller.get();
+        callers.touchLastUsedIfDue(db, authenticated.get());
+        return authenticated.get().caller();
     }
 
     private Object openAccount(Request request, Response response) {
