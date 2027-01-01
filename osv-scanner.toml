@@ -1,0 +1,25 @@
+# Findings of the weekly dependency scan that were read and accepted, each with its reason.
+# An entry stops counting on its `effectiveUntil` date, so every one of them is looked at again.
+#
+# All four are in Jetty 9.4, which SparkJava needs (ADR 0001). Maven Central has no 9.4 release
+# with the fixes: 9.4.58 is the newest one there. Jetty 10 and later don't work with SparkJava 2.9.
+
+[[IgnoredVulns]]
+id = "GHSA-355h-qmc2-wpwf" # CVE-2026-2332, jetty-http, high
+effectiveUntil = 2027-04-01
+reason = "Request smuggling through chunk extensions. Not fixed in Jetty here, but the API closes the connection after every chunked request, so bytes behind one are never read as a second request (ErrorResponsesApiSpec)."
+
+[[IgnoredVulns]]
+id = "GHSA-2fvj-hgj9-j2gr" # CVE-2026-10050, jetty-security, high
+effectiveUntil = 2027-04-01
+reason = "Digest authentication. The API authenticates with its own API keys and uses neither Jetty's Digest authentication nor its HTTP client."
+
+[[IgnoredVulns]]
+id = "GHSA-qh8g-58pp-2wxh" # CVE-2024-6763, jetty-http, moderate
+effectiveUntil = 2027-04-01
+reason = "Only programs that call Jetty's HttpURI themselves to check a URL are affected. This program uses no Jetty class directly."
+
+[[IgnoredVulns]]
+id = "GHSA-7p3p-8qv8-m2vh" # CVE-2026-6790, jetty-server, moderate
+effectiveUntil = 2027-04-01
+reason = "HTTP/2 and HTTP/3 only. The server speaks HTTP/1.1 and ships no HTTP/2 or HTTP/3 module."

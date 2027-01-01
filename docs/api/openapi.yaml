@@ -264,6 +264,43 @@ paths:
         "413": { $ref: "#/components/responses/ContentTooLarge" }
         "422": { $ref: "#/components/responses/Unprocessable" }
 
+  /v1/admin/accounts/{accountId}/status:
+    post:
+      tags: [operators]
+      operationId: changeAccountStatus
+      summary: Freeze, unfreeze or close a customer account. Operators only.
+      description: >
+        Locks the account, writes the new status, an append-only audit row and an outbox event
+        in one transaction. The reason is stored and is not logged. Closing requires a zero
+        balance. The SYSTEM account stays ACTIVE. CLOSED is terminal.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountStatusRequest"
+      responses:
+        "200":
+          description: Status changed.
+          headers:
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountStatusChange"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "411": { $ref: "#/components/responses/LengthRequired" }
+        "413": { $ref: "#/components/responses/ContentTooLarge" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /v1/admin/reviews/{transferId}:
     post:
       tags: [operators]
@@ -503,16 +540,37 @@ components:
         status: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
         balanceMinor: { type: integer, format: int64, description: Never negative for customer accounts. }
         createdAt: { type: string, format: date-time }
+    AccountStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [status, reason]
+      properties:
+        status: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Stored on the audit row. Tab, line feed and carriage return are allowed; other control characters are rejected.
+    AccountStatusChange:
+      type: object
+      additionalProperties: false
+      required: [accountId, previousStatus, status, reason, updatedAt]
+      properties:
+        accountId: { type: string, format: uuid }
+        previousStatus: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
+        status: { type: string, enum: [ACTIVE, FROZEN, CLOSED] }
+        reason: { type: string }
+        updatedAt: { type: string, format: date-time }
     Entry:
       type: object
-      required: [journalEntryId, kind, amountMinor, currency, createdAt]
+      required: [journalEntryId, kind, transferId, amountMinor, currency, createdAt]
       properties:
         journalEntryId: { type: string, format: uuid }
         kind: { type: string, enum: [FUNDING, TRANSFER, REVERSAL] }
         transferId:
           type: [string, "null"]
           format: uuid
-          description: The transfer that created this entry. Not returned yet; planned once statements need it.
+          description: The payment that created this TRANSFER or REVERSAL entry. Null on FUNDING. The receiver sees the id here even though GET /v1/transfers/{id} stays 404 for them.
         amountMinor:
           type: integer
           format: int64
@@ -624,6 +682,7 @@ components:
             - IDEMPOTENCY_REQUEST_IN_PROGRESS
             - IDEMPOTENCY_KEY_EXPIRED
             - INVALID_STATE_TRANSITION
+            - ACCOUNT_BALANCE_NOT_ZERO
             - IDEMPOTENCY_KEY_REUSED
             - INVALID_ACCOUNT_COMBINATION
             - ACCOUNT_NOT_ACTIVE

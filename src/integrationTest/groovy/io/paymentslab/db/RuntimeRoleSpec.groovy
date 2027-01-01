@@ -58,11 +58,36 @@ class RuntimeRoleSpec extends Specification {
         "UPDATE payments.amount_minor"             | "permission denied"  | "UPDATE payments SET amount_minor = 1"
         "INSERT INTO callers"                      | "permission denied"  | "INSERT INTO callers (id, name, role, api_key_hash) VALUES (gen_random_uuid(), 'not-allowed', 'CUSTOMER', decode('00', 'hex'))"
         "SELECT flyway_schema_history"             | "permission denied"  | "SELECT * FROM flyway_schema_history"
+        "INSERT INTO api_keys"                     | "permission denied"  | "INSERT INTO api_keys (id, caller_id, key_hash) VALUES (gen_random_uuid(), gen_random_uuid(), decode('00', 'hex'))"
+        "UPDATE api_keys.revoked_at"               | "permission denied"  | "UPDATE api_keys SET revoked_at = now()"
+        "UPDATE api_keys.expires_at"               | "permission denied"  | "UPDATE api_keys SET expires_at = now()"
+        "UPDATE api_keys.key_hash"                 | "permission denied"  | "UPDATE api_keys SET key_hash = decode('00', 'hex')"
+        "UPDATE account_status_events"             | "permission denied"  | "UPDATE account_status_events SET reason = 'no'"
+        "DELETE FROM account_status_events"        | "permission denied"  | "DELETE FROM account_status_events"
+        "UPDATE accounts.kind"                     | "permission denied"  | "UPDATE accounts SET kind = kind"
     }
 
     def "payments_app can update review metadata columns"() {
         when:
         appDb.execute("UPDATE payments SET reviewed_by = reviewed_by, reviewed_at = reviewed_at, review_decision = review_decision, review_note = review_note WHERE false")
+
+        then:
+        noExceptionThrown()
+    }
+
+    def "payments_app can select api_keys and update last_used_at"() {
+        when:
+        appDb.execute("SELECT id, caller_id, key_hash, created_at, expires_at, revoked_at, last_used_at FROM api_keys WHERE false")
+        appDb.execute("UPDATE api_keys SET last_used_at = last_used_at WHERE false")
+
+        then:
+        noExceptionThrown()
+    }
+
+    def "payments_app can update accounts.status and insert account_status_events"() {
+        when:
+        appDb.execute("UPDATE accounts SET status = status WHERE false")
+        appDb.execute("SELECT id FROM account_status_events WHERE false")
 
         then:
         noExceptionThrown()

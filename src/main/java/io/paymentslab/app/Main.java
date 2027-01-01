@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Entry point: {@code serve} (default), {@code migrate}, {@code check-invariants}, {@code create-caller},
+ * {@code rotate-key}, {@code revoke-key}, {@code revoke-caller}, {@code list-keys},
  * {@code enable-idempotency-purge}, {@code purge-idempotency} or {@code disable-idempotency-purge}.
  */
 public final class Main {
@@ -39,6 +40,14 @@ public final class Main {
             case "check-invariants" -> System.exit(checkInvariants(config, System.out,
                     List.of(args).subList(1, args.length), System.err));
             case "create-caller" -> System.exit(createCaller(config, List.of(args).subList(1, args.length)));
+            case "rotate-key" -> System.exit(ownerCommand(config, List.of(args).subList(1, args.length),
+                    RotateKeyCommand::parse, RotateKeyCommand.USAGE, RotateKeyCommand::run));
+            case "revoke-key" -> System.exit(ownerCommand(config, List.of(args).subList(1, args.length),
+                    RevokeKeyCommand::parse, RevokeKeyCommand.USAGE, RevokeKeyCommand::run));
+            case "revoke-caller" -> System.exit(ownerCommand(config, List.of(args).subList(1, args.length),
+                    RevokeCallerCommand::parse, RevokeCallerCommand.USAGE, RevokeCallerCommand::run));
+            case "list-keys" -> System.exit(ownerCommand(config, List.of(args).subList(1, args.length),
+                    ListKeysCommand::parse, ListKeysCommand.USAGE, ListKeysCommand::run));
             case "purge-idempotency" -> purgeIdempotency(config);
             case "enable-idempotency-purge" -> withMaintenanceDb(config, IdempotencyPurge::enable);
             case "disable-idempotency-purge" -> withMaintenanceDb(config, db -> {
@@ -47,7 +56,9 @@ public final class Main {
             });
             default -> {
                 System.err.println("usage: payments-lab [serve | migrate | check-invariants | enable-idempotency-purge | purge-idempotency"
-                        + " | disable-idempotency-purge | create-caller --role CUSTOMER|OPERATOR --name NAME]");
+                        + " | disable-idempotency-purge | create-caller --role CUSTOMER|OPERATOR --name NAME"
+                        + " | rotate-key --caller NAME [--grace-hours N] | revoke-key --key-id UUID"
+                        + " | revoke-caller --caller NAME | list-keys --caller NAME]");
                 System.exit(2);
             }
         }
@@ -176,5 +187,27 @@ public final class Main {
         try (CloseableDSLContext db = DSL.using(config.dbUrl(), config.dbMigrationUser(), config.dbMigrationPassword())) {
             return CreateCallerCommand.run(db, options, System.out, System.err);
         }
+    }
+
+    /** Key commands run as the schema owner: the runtime role cannot insert, rotate or revoke keys. */
+    private static <T> int ownerCommand(AppConfig config, List<String> args,
+                                        java.util.function.Function<List<String>, T> parse, String usage,
+                                        OwnerCommand<T> run) {
+        T options;
+        try {
+            options = parse.apply(args);
+        } catch (IllegalArgumentException e) {
+            System.err.println("error: " + e.getMessage());
+            System.err.println(usage);
+            return 2;
+        }
+        try (CloseableDSLContext db = DSL.using(config.dbUrl(), config.dbMigrationUser(), config.dbMigrationPassword())) {
+            return run.run(db, options, System.out, System.err);
+        }
+    }
+
+    @FunctionalInterface
+    private interface OwnerCommand<T> {
+        int run(DSLContext db, T options, PrintStream out, PrintStream err);
     }
 }

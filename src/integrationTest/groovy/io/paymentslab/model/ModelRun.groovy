@@ -210,8 +210,16 @@ final class ModelRun {
         UUID account = pick(accounts)
         int roll = random.nextInt(20)
         String status = roll < 10 ? "ACTIVE" : roll < 17 ? "FROZEN" : "CLOSED"
-        db.dsl.execute("UPDATE accounts SET status = ? WHERE id = ?::uuid", status, account)
-        model.statuses[account] = status
+        if (status == "CLOSED" && (model.balances[account] ?: 0L) != 0L) {
+            status = "FROZEN"
+        }
+        if (model.statuses[account] == "CLOSED") {
+            status = "CLOSED"
+        }
+        if (model.statuses[account] != status) {
+            LedgerFixtures.setStatus(db.dsl, account, status)
+            model.statuses[account] = status
+        }
         outcomes["status change → $status".toString()]++
         trace << "$step  status of ${names[account]} → $status".toString()
     }

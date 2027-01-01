@@ -88,6 +88,10 @@ Every `/v1` route needs an API key. In a second terminal with the same two `DB_M
 ./gradlew -q run --args="create-caller --role CUSTOMER --name alice"
 ```
 
+`list-keys --caller alice` shows key ids. `rotate-key --caller alice` prints a new key once.
+`revoke-key --key-id …` and `revoke-caller --caller alice` stop a key. Those commands use the
+schema owner, like `create-caller`.
+
 A customer opens an account and reads it:
 
 ```bash
@@ -108,7 +112,7 @@ Configuration comes from environment variables; blank means unset. The defaults 
 | `HTTP_PORT` | `8080` | `0` picks a free port |
 | `DB_URL` | `jdbc:postgresql://localhost:55432/payments` | |
 | `DB_USER` / `DB_PASSWORD` | `payments_app` / `payments-app-local-only` | Runtime connection. Never logged |
-| `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD` | same as `DB_USER` / `DB_PASSWORD` | `migrate`, `check-invariants` and `create-caller`. For Compose, `payments` and the Compose password |
+| `DB_MIGRATION_USER` / `DB_MIGRATION_PASSWORD` | same as `DB_USER` / `DB_PASSWORD` | `migrate`, `check-invariants`, `create-caller` and the key commands. For Compose, `payments` and the Compose password |
 | `ALLOW_PRIVILEGED_DB_USER` | `false` | `serve` refuses a superuser or the owner of `journal_entries` unless this is `true` |
 | `DB_POOL_SIZE` | `10` | 1–100 |
 | `REDIS_URL` | `redis://localhost:56379` | |
@@ -138,15 +142,25 @@ The CI run of `main` at 4f82447 passed 650 specs: 221 unit and 429 integration, 
 
 [docs/test-matrix.md](docs/test-matrix.md) maps each requirement to its spec.
 
+CodeQL and a dependency scan run on every pull request and once a week. Accepted findings, each with its reason, are in [osv-scanner.toml](osv-scanner.toml).
+
+Gradle checks every download against `gradle/verification-metadata.xml`. After changing a dependency, write the new checksums and read the difference before committing it:
+
+```bash
+./gradlew --write-verification-metadata sha256 testClasses integrationTestClasses
+```
+
+A database image is named in both `docker-compose.yml` and `gradle.properties`. Change the two together.
+
 ## Limits
 
 - Synthetic accounts and transactions only. Only EUR is supported.
 - Outbox events go to an in-process queue, not to an external broker.
 - The fraud rules are simple thresholds and counters on synthetic data. No learned model is built.
-- Authentication is a minimal API key per caller ([ADR 0008](docs/adr/0008-minimal-api-key-auth-in-phase-2.md)). A fuller audit trail is planned for Phase 5.
+- Authentication is an API key per caller, with rotate and revoke ([ADR 0008](docs/adr/0008-minimal-api-key-auth-in-phase-2.md)). A fuller audit trail is planned for Phase 5.
 - `GET /metrics` needs no key and is meant for an internal network only. Fraud decisions per rule and the age of the outbox are not measured yet.
 - There are no benchmarks yet; throughput is measured in Phase 6.
-- Statements don't return the transfer id of an entry yet. More gaps are listed under "Current known gaps" in [PROGRESS.md](PROGRESS.md).
+- More gaps are listed under "Current known gaps" in [PROGRESS.md](PROGRESS.md).
 
 ## License
 

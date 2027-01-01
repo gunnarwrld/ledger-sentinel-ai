@@ -22,8 +22,16 @@ Phase 2 (Slice 2b) includes the minimum needed for a trustworthy caller identity
 - Two roles: `CUSTOMER` (owns accounts) and `OPERATOR` (funding, reversals, reviews).
 - Missing or unknown key → `401 UNAUTHENTICATED` (problem+json). Customer calling an operator route → `403 FORBIDDEN`.
 
-Phase 5 still owns the hardening: key rotation and revocation, rate limiting, auth-failure metrics
+Phase 5 still owns the hardening: rate limiting, auth-failure metrics
 and audit, request size limits, and a review of secret handling.
+
+## Superseded in part
+
+Key rotation and revocation are implemented (issue #18). Hashes live in `api_keys`. A caller may
+hold more than one live key during a grace window. `callers.api_key_hash` stays for one release.
+An older program running beside this one still reads that column and would still accept a revoked
+key. Rotate, revoke and list-keys run as the schema owner. The runtime role can `SELECT` `api_keys`
+and `UPDATE` only `last_used_at`.
 
 ## Why a fast hash is fine here
 

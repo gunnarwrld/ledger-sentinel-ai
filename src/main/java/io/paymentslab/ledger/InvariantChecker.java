@@ -79,7 +79,8 @@ public final class InvariantChecker {
                     "postings_append_only", "postings_no_truncate",
                     "fundings_append_only", "fundings_no_truncate",
                     "fundings_without_key_append_only", "fundings_without_key_no_truncate",
-                    "journal_entries_without_actor_append_only", "journal_entries_without_actor_no_truncate")),
+                    "journal_entries_without_actor_append_only", "journal_entries_without_actor_no_truncate",
+                    "account_status_events_append_only", "account_status_events_no_truncate")),
             // Every funding has its fundings row (the key's permanent backstop): V8 built them from the
             // snapshots, V11 from any an older server wrote later. The only exemption is the list V8
             // recorded by id of FUNDING entries no snapshot named (written outside the API, never keyed).
@@ -167,7 +168,21 @@ public final class InvariantChecker {
                     SELECT 'journal_entries_actor_required'
                     WHERE NOT EXISTS (
                         SELECT 1 FROM pg_constraint
-                        WHERE conname = 'journal_entries_actor_required' AND conrelid = 'journal_entries'::regclass)"""));
+                        WHERE conname = 'journal_entries_actor_required' AND conrelid = 'journal_entries'::regclass)"""),
+            // Accounts from before V14 have no events and must still be ACTIVE. After a change, the
+            // last event's new_status is the account's status.
+            new Check("I15", "account status disagrees with its last status event", """
+                    SELECT a.id::text
+                    FROM accounts a
+                    LEFT JOIN LATERAL (
+                        SELECT e.new_status
+                        FROM account_status_events e
+                        WHERE e.account_id = a.id
+                        ORDER BY e.seq DESC
+                        LIMIT 1
+                    ) last ON true
+                    WHERE (last.new_status IS NULL AND a.status <> 'ACTIVE')
+                       OR (last.new_status IS NOT NULL AND last.new_status <> a.status)"""));
 
     /** One REPEATABLE READ READ ONLY snapshot for the whole command. */
     public static <T> T inReadOnlySnapshot(DSLContext db, Function<DSLContext, T> work) {

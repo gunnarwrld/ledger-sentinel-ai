@@ -17,8 +17,12 @@ repositories {
     mavenCentral()
 }
 
-val postgresImage = providers.gradleProperty("postgresImage").get()
-val redisImage = providers.gradleProperty("redisImage").get()
+// Testcontainers refuses a name with both a tag and a digest. The digest alone names the same image.
+fun containerImage(property: String) =
+    providers.gradleProperty(property).get().replace(Regex(":[^:@/]+@"), "@")
+
+val postgresImage = containerImage("postgresImage")
+val redisImage = containerImage("redisImage")
 val jooqOutputDir = layout.buildDirectory.dir("generated-src/jooq")
 
 sourceSets {
@@ -113,6 +117,7 @@ tasks.withType<Test>().configureEach {
     // Specs read these files directly (ComposeConsistencySpec, OpenApiContractSpec); declare them
     // so editing either one reruns the specs instead of reporting UP-TO-DATE.
     inputs.file("docker-compose.yml").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("gradle.properties").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("docs/api/openapi.yaml").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("scripts/outbox-crash.sh").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("src/main/resources/logback.xml").withPathSensitivity(PathSensitivity.RELATIVE)
@@ -131,6 +136,34 @@ val integrationTest = tasks.register<Test>("integrationTest") {
     // LedgerModelSpec: -PmodelSeeds=17,42 replays exact seeds; -PmodelRandomSeeds=200 tries new ones.
     providers.gradleProperty("modelSeeds").orNull?.let { systemProperty("model.seeds", it) }
     providers.gradleProperty("modelRandomSeeds").orNull?.let { systemProperty("model.randomSeeds", it) }
+}
+
+// What the program ships with, in the format of a Gradle lock file, for the vulnerability scan
+// (.github/workflows/dependency-scan.yml). Build and test tools are not in it.
+tasks.register("runtimeDependencyList") {
+    group = "verification"
+    description = "Writes the resolved runtime classpath to build/dependency-scan/gradle.lockfile."
+    val modules = configurations.runtimeClasspath.flatMap { it.incoming.resolutionResult.rootComponent }.map { root ->
+        val seen = linkedSetOf<org.gradle.api.artifacts.component.ComponentIdentifier>()
+        val open = ArrayDeque(listOf(root))
+        while (open.isNotEmpty()) {
+            val component = open.removeFirst()
+            if (seen.add(component.id)) {
+                component.dependencies
+                    .filterIsInstance<org.gradle.api.artifacts.result.ResolvedDependencyResult>()
+                    .forEach { open.add(it.selected) }
+            }
+        }
+        seen.filterIsInstance<org.gradle.api.artifacts.component.ModuleComponentIdentifier>()
+            .map { "${it.group}:${it.module}:${it.version}=runtimeClasspath" }
+            .sorted()
+    }
+    val target = layout.buildDirectory.file("dependency-scan/gradle.lockfile")
+    inputs.property("modules", modules)
+    outputs.file(target)
+    doLast {
+        target.get().asFile.writeText(modules.get().joinToString("\n", postfix = "\n"))
+    }
 }
 
 tasks.check {

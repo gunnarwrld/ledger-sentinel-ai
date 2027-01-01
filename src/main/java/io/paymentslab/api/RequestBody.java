@@ -114,6 +114,25 @@ final class RequestBody {
         return null;
     }
 
+    /** A required non-blank string of at most {@code maxLength} characters, with the same control rules as {@link #optionalText}. */
+    String requiredText(String field, int maxLength) {
+        JsonNode value = required(field);
+        if (value == null) {
+            return null;
+        }
+        if (value.isTextual() && !value.textValue().isBlank()
+                && value.textValue().codePointCount(0, value.textValue().length()) <= maxLength) {
+            String text = value.textValue();
+            if (hasUnsafeControl(text)) {
+                errors.add(new Problem.FieldError(field, "must not contain control characters"));
+                return null;
+            }
+            return text;
+        }
+        errors.add(new Problem.FieldError(field, "must be a non-blank string of at most " + maxLength + " characters"));
+        return null;
+    }
+
     /** Absent is fine (null); present means a string of at most {@code maxLength} characters (code points, as PostgreSQL counts). */
     String optionalText(String field, int maxLength) {
         if (root == null || !root.has(field)) {

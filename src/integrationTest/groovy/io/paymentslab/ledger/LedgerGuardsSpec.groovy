@@ -29,6 +29,12 @@ class LedgerGuardsSpec extends Specification {
         alice = customerAccount(db.dsl)
         actor = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice) as UUID
         committedEntry = db.inTransaction { tx -> fundDirectly(tx, alice, 500) }
+        def frozen = customerAccount(db.dsl)
+        db.dsl.execute("""INSERT INTO account_status_events
+                (id, account_id, previous_status, new_status, reason, actor_id)
+                VALUES (?::uuid, ?::uuid, 'ACTIVE', 'FROZEN', 'guard', ?::uuid)""",
+                UUID.randomUUID(), frozen, actor)
+        db.dsl.execute("UPDATE accounts SET status = 'FROZEN' WHERE id = ?::uuid", frozen)
     }
 
     def cleanupSpec() {
@@ -161,6 +167,9 @@ class LedgerGuardsSpec extends Specification {
                 "TRUNCATE postings",
                 "TRUNCATE journal_entries CASCADE",
                 "TRUNCATE accounts CASCADE",
+                "UPDATE account_status_events SET reason = reason",
+                "DELETE FROM account_status_events",
+                "TRUNCATE account_status_events",
         ]
     }
 

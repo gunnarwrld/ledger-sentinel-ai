@@ -614,7 +614,7 @@ exists before any POST endpoint ships.
 - [x] Logs contain decisions without sensitive data; an extension note covers data, leakage, evaluation and monitoring (`docs/fraud-rules.md`)
 
 ### Phase 5: operations and security
-- [ ] Auth hardening, operator role, BOLA tests on every account-scoped route, body/field limits, secrets only via env or secret files and never logged
+- [ ] Auth hardening, operator role, BOLA tests on every account-scoped route, body/field limits, secrets only via env or secret files and never logged. Key rotation and revocation IMPLEMENTED (issue #18)
 - [ ] JSON logs with correlation id (`X-Request-Id` in and out, MDC); Micrometer/Prometheus metrics for transfer outcomes, idempotency replays and conflicts, lock retries and deadlocks, fraud decisions per rule, outbox age, backlog, retries and dead count
 - [ ] Readiness semantics, migration strategy (expand/contract, run as a separate step), DB roles (runtime role done: ADR 0011), audit and retention doc, idempotency purge job
 

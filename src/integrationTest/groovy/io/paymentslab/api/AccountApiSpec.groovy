@@ -134,6 +134,46 @@ class AccountApiSpec extends Specification {
         json(api.get("/v1/accounts/$carolAccount", carol.bearer)).balanceMinor == 80_00
     }
 
+    def "a statement names the transfer on TRANSFER and REVERSAL lines, and null on FUNDING"() {
+        given: "funding, a posted transfer and its reversal, all through the API"
+        def sender = CallerFixtures.customer(db.dsl)
+        def receiver = CallerFixtures.customer(db.dsl)
+        def senderAccount = LedgerFixtures.accountFor(db.dsl, sender.id)
+        def receiverAccount = LedgerFixtures.accountFor(db.dsl, receiver.id)
+        def funded = json(api.post("/v1/admin/fundings", operator.bearer, UUID.randomUUID().toString(),
+                groovy.json.JsonOutput.toJson([accountId: senderAccount.toString(), amountMinor: 100_00, currency: "EUR"])))
+        def posted = json(api.post("/v1/transfers", sender.bearer, UUID.randomUUID().toString(),
+                groovy.json.JsonOutput.toJson([sourceAccountId: senderAccount.toString(),
+                        destinationAccountId: receiverAccount.toString(), amountMinor: 25_00, currency: "EUR"])))
+        def reversed = api.post("/v1/transfers/${posted.id}/reversal", operator.bearer, UUID.randomUUID().toString(), "")
+
+        when:
+        def senderPage = json(api.get("/v1/accounts/$senderAccount/entries", sender.bearer))
+        def receiverPage = json(api.get("/v1/accounts/$receiverAccount/entries", receiver.bearer))
+        def receiverRead = api.get("/v1/transfers/${posted.id}", receiver.bearer)
+        def senderRead = api.get("/v1/transfers/${posted.id}", sender.bearer)
+
+        then:
+        reversed.statusCode() == 201
+        posted.status == "POSTED"
+        funded.journalEntryId
+        senderPage.items*.kind == ["REVERSAL", "TRANSFER", "FUNDING"]
+        senderPage.items.every { it.containsKey("transferId") }
+        senderPage.items[2].transferId == null
+        senderPage.items[1].transferId == posted.id
+        senderPage.items[0].transferId == posted.id
+        receiverPage.items*.kind == ["REVERSAL", "TRANSFER"]
+        receiverPage.items*.transferId == [posted.id, posted.id]
+        ContractSchemas.violations(senderPage, "EntryPage") == []
+        ContractSchemas.violations(receiverPage, "EntryPage") == []
+
+        and: "the receiver still cannot read the transfer itself"
+        receiverRead.statusCode() == 404
+        json(receiverRead).code == "NOT_FOUND"
+        senderRead.statusCode() == 200
+        json(senderRead).id == posted.id
+    }
+
     def "an account without postings has an empty statement"() {
         given:
         def owner = CallerFixtures.customer(db.dsl)

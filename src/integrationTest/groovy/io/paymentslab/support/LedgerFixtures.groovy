@@ -17,6 +17,7 @@ final class LedgerFixtures {
         RANDOM.nextBytes(keyHash)
         db.execute("INSERT INTO callers (id, name, role, api_key_hash) VALUES (?::uuid, ?, ?, ?)",
                 callerId, "${role.toLowerCase()}-$callerId".toString(), role, keyHash)
+        CallerFixtures.insertApiKeyIfPresent(db, callerId, keyHash)
         callerId
     }
 
@@ -27,6 +28,7 @@ final class LedgerFixtures {
         RANDOM.nextBytes(keyHash)
         db.execute("INSERT INTO callers (id, name, role, api_key_hash) VALUES (?::uuid, ?, 'CUSTOMER', ?)",
                 callerId, "customer-$callerId".toString(), keyHash)
+        CallerFixtures.insertApiKeyIfPresent(db, callerId, keyHash)
         accountFor(db, callerId)
     }
 
@@ -40,5 +42,25 @@ final class LedgerFixtures {
 
     static long balance(DSLContext db, UUID accountId) {
         db.fetchValue("SELECT balance_minor FROM accounts WHERE id = ?::uuid", accountId) as long
+    }
+
+    /**
+     * Sets status the way a pre-API fixture did, and writes the matching audit row so I15 holds.
+     * CLOSED still requires a zero balance.
+     */
+    static void setStatus(DSLContext db, UUID accountId, String status) {
+        def previous = db.fetchValue("SELECT status FROM accounts WHERE id = ?::uuid", accountId) as String
+        if (previous == status) {
+            return
+        }
+        def actor = db.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", accountId)
+        if (actor == null) {
+            actor = caller(db)
+        }
+        db.execute("UPDATE accounts SET status = ? WHERE id = ?::uuid", status, accountId)
+        db.execute("""INSERT INTO account_status_events
+                (id, account_id, previous_status, new_status, reason, actor_id)
+                VALUES (?::uuid, ?::uuid, ?, ?, 'fixture', ?::uuid)""",
+                UUID.randomUUID(), accountId, previous, status, actor)
     }
 }

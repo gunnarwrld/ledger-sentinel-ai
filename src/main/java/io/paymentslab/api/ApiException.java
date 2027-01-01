@@ -101,6 +101,14 @@ final class ApiException extends RuntimeException {
         return of(409, "Conflict", "INVALID_STATE_TRANSITION", "The transfer's status doesn't allow this operation.");
     }
 
+    static ApiException accountInvalidStateTransition() {
+        return of(409, "Conflict", "INVALID_STATE_TRANSITION", "The account's status doesn't allow this operation.");
+    }
+
+    static ApiException accountBalanceNotZero() {
+        return of(409, "Conflict", "ACCOUNT_BALANCE_NOT_ZERO", "The account still holds money and can't be closed.");
+    }
+
     static ApiException insufficientFunds() {
         return of(422, "Unprocessable Content", "INSUFFICIENT_FUNDS", "The account doesn't hold enough to cover this.");
     }
