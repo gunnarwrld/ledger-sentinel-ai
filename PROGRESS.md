@@ -97,7 +97,7 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - Each entry costs three balance-trigger checks at commit (one per posting, one for the entry). Fine
   at this scale; measure in Phase 6.
 - The dev-only DB password default in `AppConfig` must become required outside local dev (Phase 5).
-- Image tags float (`postgres:18-alpine`, `redis:8-alpine`); tested digests are recorded below. Pin by digest before Phase 6.
+- Four Jetty 9.4 advisories have no fixed 9.4 release on Maven Central. They are accepted in `osv-scanner.toml` until 2027-04-01. The lasting fix is another HTTP layer (ADR 0001).
 - The OpenAPI contract is checked for route drift and basic structure but not linted as a whole.
   Account-read and error responses are checked against its schemas by `ContractSchemas`, a small
   validator for the keywords the contract uses; health responses aren't.
@@ -108,6 +108,15 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 - The old PostgreSQL 17 volume `payments-lab_pgdata` still exists (synthetic data, unreadable by 18). Remove with `docker volume rm payments-lab_pgdata` if unwanted.
 
 ## Log
+
+### 2027-01-01 · Pinned tools, scans and one Jetty advisory closed off (#20)
+
+**`test` 282 run and `integrationTest` 515 run, 0 failed, 0 skipped.** Run on local PostgreSQL 18 and Redis 8 without Docker, so the pinned images and the workflows are first run by CI.
+
+- Actions are pinned by commit id, images by digest, Gradle downloads by SHA-256. With one checksum changed by hand, `compileTestGroovy` stopped with "Dependency verification failed" and named the library.
+- OSV-Scanner was chosen over OWASP Dependency-Check: it needs no API key and no local database. It reads the runtime classpath that `runtimeDependencyList` writes. It fails on every finding that is not in `osv-scanner.toml`, whatever its severity.
+- Baseline: four advisories, all in Jetty 9.4.58, with no fixed 9.4 release on Maven Central. Three do not apply here. CVE-2026-2332 (request smuggling through chunked bodies) does, so the API closes the connection after every chunked request. The new `ErrorResponsesApiSpec` feature failed before the change because the connection stayed open.
+- `ContractSchemasSpec` used a statement line without `transferId`, which is required since #31. The sample now has it.
 
 ### 2027-01-01 · Transfer ids on statements (#31)
 

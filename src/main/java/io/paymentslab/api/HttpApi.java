@@ -180,6 +180,7 @@ public final class HttpApi {
         // First, so every answer, including health, 4xx and unknown routes, carries a request id.
         http.before(guarded((Filter) this::assignRequestId));
         http.afterAfter(guarded((Filter) this::finishRequest));
+        http.before(guarded((Filter) this::closeAfterChunkedBody));
 
         http.get("/health/live", guarded((request, response) -> {
             response.type(JSON);
@@ -731,6 +732,16 @@ public final class HttpApi {
         String route = routeLabel(request);
         MDC.put("route", route);
         request.attribute("route", route);
+    }
+
+    /**
+     * No route reads a chunked body, and Jetty 9.4 can find the wrong end of one (CVE-2026-2332, not
+     * fixed in a published 9.4). Closing keeps the bytes behind it from becoming a second request.
+     */
+    private void closeAfterChunkedBody(Request request, Response response) {
+        if (request.headers("Transfer-Encoding") != null) {
+            response.header("Connection", "close");
+        }
     }
 
     private void finishRequest(Request request, Response response) {

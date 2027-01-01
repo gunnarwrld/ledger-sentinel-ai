@@ -116,6 +116,31 @@ class ErrorResponsesApiSpec extends Specification {
         counts()["keys"] == 0
     }
 
+    def "the connection closes after a chunked #method, so bytes behind its body are never a second request"() {
+        given: "a chunked request and another one behind it on the same connection"
+        def chunked = "$method $path HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+        def second = "GET /health/live HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+
+        when:
+        def answer = new Socket("127.0.0.1", app.port()).withCloseable { socket ->
+            socket.soTimeout = 10_000
+            socket.outputStream.write((chunked + second).getBytes("US-ASCII"))
+            socket.outputStream.flush()
+            new String(socket.inputStream.readAllBytes(), "US-ASCII")
+        }
+
+        then: "readAllBytes returned, so the server closed the connection"
+        answer.startsWith("HTTP/1.1 $status")
+        answer.count("HTTP/1.1 ") == 1
+        answer.toLowerCase(Locale.ROOT).contains("connection: close")
+
+        where:
+        method | path             | status
+        "POST" | "/v1/transfers"  | 411
+        "GET"  | "/health/live"   | 200
+        "GET"  | "/no-such-route" | 404
+    }
+
     def "a body of exactly 16 KiB is parsed, so an invalid one is 400 and not 413"() {
         given:
         def payload = new byte[16 * 1024]

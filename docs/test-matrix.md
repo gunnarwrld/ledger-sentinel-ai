@@ -16,7 +16,7 @@ green in the build recorded in `PROGRESS.md`. Invariant ids (I1–I14) are from 
 | I3 only EUR accepted, exact code (`eur`, ` EUR`, `EURO`, `""`, null, USD rejected) | `SupportedCurrenciesSpec` | unit | VERIFIED |
 | I2 transfer amount within 1..100,000,000 minor units; supported currency | `TransferAmountSpec` | unit | VERIFIED |
 | Config: loopback default, overrides, blank → default, range checks, password redacted (T9, T12) | `AppConfigSpec` | unit | VERIFIED |
-| Compose and build use the same images | `ComposeConsistencySpec` | unit | VERIFIED |
+| T21: Compose and build use the same images, pinned by digest | `ComposeConsistencySpec` | unit | VERIFIED |
 | Migrations apply to a clean DB; re-run is a no-op | `MigrationSpec` | integration | VERIFIED |
 | jOOQ generated classes round-trip an account with its defaults | `MigrationSpec` | integration | VERIFIED |
 | I3/I8 DB CHECKs: unsupported currency, negative customer balance, negative SYSTEM balance without flag, customer allowed negative, owner/kind mismatch ×2, unknown kind, unknown status, unknown caller role | `MigrationSpec` | integration | VERIFIED |
@@ -62,6 +62,7 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | Statement `transferId` is the payment UUID on TRANSFER and REVERSAL lines and null on FUNDING; both account sides see it; the receiver still gets 404 on GET of that transfer | `AccountApiSpec` | integration | VERIFIED |
 | T10: unknown routes → problem+json 404; a SQL failure → generic 500 with a correlation id; the details are logged under that id; a `StackOverflowError` inside a route → the same generic 500, with no stack text in the body and the stack in the log under that id | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | T16: POST `Content-Length` above 16 KiB → 413 `CONTENT_TOO_LARGE`, `Connection: close`, nothing stored; a chunked POST → 411 `LENGTH_REQUIRED`; a body of exactly 16 KiB is parsed (400, not 413) | `ErrorResponsesApiSpec` | integration | VERIFIED |
+| T20: a second request sent behind a chunked one on the same connection is never answered (POST, GET, unknown route) | `ErrorResponsesApiSpec` | integration | VERIFIED |
 | `create-caller`: the key is printed once and works; only its SHA-256 hash is stored; taken and malformed names are refused with nothing stored; `Created.toString()` redacts the key | `CreateCallerCommandSpec` | integration | VERIFIED |
 | API key lifecycle: V13 backfills one `api_keys` row per caller; revoke, expire and unknown share the same 401; rotate with grace 0 and with a window; `last_used_at` at most once a minute; `payments_app` can select keys and update `last_used_at` only | `ApiKeysMigrationSpec`, `ApiKeyLifecycleApiSpec`, `RuntimeRoleSpec` | integration | VERIFIED |
 | The response validator itself rejects missing, undeclared, mistyped and out-of-enum values | `ContractSchemasSpec` | integration | VERIFIED |

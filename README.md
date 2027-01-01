@@ -142,6 +142,16 @@ The CI run of `main` at 4f82447 passed 650 specs: 221 unit and 429 integration, 
 
 [docs/test-matrix.md](docs/test-matrix.md) maps each requirement to its spec.
 
+CodeQL and a dependency scan run on every pull request and once a week. Accepted findings, each with its reason, are in [osv-scanner.toml](osv-scanner.toml).
+
+Gradle checks every download against `gradle/verification-metadata.xml`. After changing a dependency, write the new checksums and read the difference before committing it:
+
+```bash
+./gradlew --write-verification-metadata sha256 testClasses integrationTestClasses
+```
+
+A database image is named in both `docker-compose.yml` and `gradle.properties`. Change the two together.
+
 ## Limits
 
 - Synthetic accounts and transactions only. Only EUR is supported.
