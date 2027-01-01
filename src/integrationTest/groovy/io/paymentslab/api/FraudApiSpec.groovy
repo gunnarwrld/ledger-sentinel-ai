@@ -32,10 +32,14 @@ class FraudApiSpec extends Specification {
 
     static final Currency EUR = Currency.getInstance("EUR")
     static final FraudLimits LIMITS = new FraudLimits(10_000L, 50_000L, 10_000, 1_000_000_000_000L, 100_000_001L)
+    // Review and decline sit above 2_000, so NEW_DESTINATION is the only rule that can hold that amount.
+    static final FraudLimits DEST_LIMITS = new FraudLimits(50_000L, 80_000L, 10_000, 1_000_000_000_000L, 1_000L)
 
     @Shared TestDatabase db = TestDatabases.create()
     @Shared App app
     @Shared ApiClient api
+    @Shared App destApp
+    @Shared ApiClient destApi
     @Shared TestCaller alice
     @Shared TestCaller operator
     InvariantChecker invariants = new InvariantChecker()
@@ -46,11 +50,14 @@ class FraudApiSpec extends Specification {
         assert config.dbUser() == DbRoles.APP
         app = App.start(config)
         api = new ApiClient(app.port())
+        destApp = App.start(db.appConfig(4, TestDatabases.redisUrl(), DEST_LIMITS))
+        destApi = new ApiClient(destApp.port())
         alice = CallerFixtures.customer(db.dsl)
         operator = CallerFixtures.operator(db.dsl)
     }
 
     def cleanupSpec() {
+        destApp?.close()
         app?.close()
         db?.close()
     }
@@ -249,6 +256,233 @@ class FraudApiSpec extends Specification {
         legacy?.close()
     }
 
+    def "a REVIEW_REQUIRED attempt does not establish the destination: a later amount above X is held for NEW_DESTINATION"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+        assert held.status == "REVIEW_REQUIRED"
+        assert screening(held.id).reasons == "NEW_DESTINATION"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_000
+    }
+
+    def "a DECLINED transfer for insufficient funds does not establish the destination"() {
+        given:
+        def source = funded(100)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def declined = json(destTransfer(alice, newKey(), source, destination, 500, null))
+        assert declined.status == "DECLINED"
+        assert declined.declineReason == "INSUFFICIENT_FUNDS"
+        db.inTransaction { tx -> new FundingService(new LedgerService()).fund(tx, operator.id, source, TransferAmount.of(20_000, EUR)) }
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_100
+    }
+
+    def "an operator decline does not establish the destination"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+        assert held.status == "REVIEW_REQUIRED"
+        def declined = destApi.post("/v1/admin/reviews/$held.id", operator.bearer, newKey(), '{"decision":"DECLINE"}')
+        assert declined.statusCode() == 200
+        assert json(declined).status == "DECLINED"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_000
+    }
+
+    def "a REVERSED payment does not establish the destination: only a payment that is POSTED now does"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def posted = json(destTransfer(alice, newKey(), source, destination, 500, null))
+        assert posted.status == "POSTED"
+        def reversed = destApi.post("/v1/transfers/$posted.id/reversal", operator.bearer, newKey(), "")
+        assert reversed.statusCode() == 201
+        assert json(reversed).status == "REVERSED"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "REVIEW_REQUIRED"
+        screening(later.id).reasons == "NEW_DESTINATION"
+        screening(later.id).entry == false
+        balance(source) == 20_000
+    }
+
+    def "after a POSTED payment to the same destination, a later amount above X does not trigger NEW_DESTINATION"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def posted = json(destTransfer(alice, newKey(), source, destination, 500, null))
+        assert posted.status == "POSTED"
+
+        when:
+        def later = json(destTransfer(alice, newKey(), source, destination, 2_000, null))
+
+        then:
+        later.status == "POSTED"
+        screening(later.id).outcome == "APPROVE"
+        screening(later.id).reasons == ""
+        screening(later.id).entry == true
+        balance(source) == 17_500
+        balance(destination) == 2_500
+    }
+
+    def "approve and decline store the operator, time, decision and note, including when approval ends DECLINED"() {
+        given:
+        def approveSource = funded(30_000)
+        def declineSource = funded(20_000)
+        def poorSource = funded(5_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def toApprove = json(transfer(alice, newKey(), approveSource, destination, 12_000, null))
+        def toDecline = json(transfer(alice, newKey(), declineSource, destination, 12_000, null))
+        def uncovered = json(transfer(alice, newKey(), poorSource, destination, 12_000, null))
+        assert [toApprove.status, toDecline.status, uncovered.status] == ["REVIEW_REQUIRED", "REVIEW_REQUIRED", "REVIEW_REQUIRED"]
+
+        when:
+        def approved = api.post("/v1/admin/reviews/$toApprove.id", operator.bearer, newKey(),
+                '{"decision":"APPROVE","note":"release"}')
+        def declined = api.post("/v1/admin/reviews/$toDecline.id", operator.bearer, newKey(),
+                '{"decision":"DECLINE"}')
+        def refusedFunds = api.post("/v1/admin/reviews/$uncovered.id", operator.bearer, newKey(),
+                '{"decision":"APPROVE","note":"still short"}')
+
+        then:
+        approved.statusCode() == 200
+        json(approved).status == "POSTED"
+        json(approved).reviewedBy == operator.id.toString()
+        json(approved).reviewDecision == "APPROVE"
+        json(approved).reviewNote == "release"
+        json(approved).reviewedAt != null
+        ContractSchemas.violations(json(approved), "Transfer") == []
+        declined.statusCode() == 200
+        json(declined).status == "DECLINED"
+        json(declined).reviewDecision == "DECLINE"
+        json(declined).reviewNote == null
+        refusedFunds.statusCode() == 200
+        json(refusedFunds).status == "DECLINED"
+        json(refusedFunds).declineReason == "INSUFFICIENT_FUNDS"
+        json(refusedFunds).reviewDecision == "APPROVE"
+        json(refusedFunds).reviewNote == "still short"
+        reviewRow(toApprove.id) == [operator.id.toString(), "APPROVE", "release"]
+        reviewRow(toDecline.id)[0] == operator.id.toString()
+        reviewRow(toDecline.id)[1] == "DECLINE"
+        reviewRow(uncovered.id) == [operator.id.toString(), "APPROVE", "still short"]
+
+        and: "the customer never sees the note; the operator still does after a later read"
+        def asCustomer = json(api.get("/v1/transfers/$toApprove.id", alice.bearer))
+        def asOperator = json(api.get("/v1/transfers/$toApprove.id", operator.bearer))
+        !asCustomer.containsKey("reviewNote")
+        !asCustomer.containsKey("reviewedBy")
+        asOperator.reviewNote == "release"
+        asOperator.reviewedBy == operator.id.toString()
+        ContractSchemas.violations(asCustomer, "Transfer") == []
+        ContractSchemas.violations(asOperator, "Transfer") == []
+    }
+
+    def "review metadata survives idempotency purge, and a refused review writes none"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(transfer(alice, newKey(), source, destination, 12_000, null))
+        def posted = json(transfer(alice, newKey(), source, destination, 1_000, null))
+        assert held.status == "REVIEW_REQUIRED"
+        assert posted.status == "POSTED"
+        def approved = api.post("/v1/admin/reviews/$held.id", operator.bearer, newKey(),
+                '{"decision":"APPROVE","note":"keep"}')
+        assert approved.statusCode() == 200
+
+        when:
+        db.dsl.execute("UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE caller_id = ?::uuid",
+                operator.id)
+        IdempotencyPurge.enable(db.dsl)
+        IdempotencyPurge.run(db.dsl, 100)
+        def refused = api.post("/v1/admin/reviews/$posted.id", operator.bearer, newKey(),
+                '{"decision":"DECLINE","note":"too late"}')
+
+        then:
+        reviewRow(held.id) == [operator.id.toString(), "APPROVE", "keep"]
+        refused.statusCode() == 409
+        db.dsl.fetchValue("SELECT reviewed_by FROM payments WHERE id = ?::uuid", posted.id) == null
+        db.dsl.fetchValue("SELECT review_note FROM payments WHERE id = ?::uuid", posted.id) == null
+    }
+
+    def "the database refuses to change a stored review: #change"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(transfer(alice, newKey(), source, destination, 12_000, null))
+        assert api.post("/v1/admin/reviews/$held.id", operator.bearer, newKey(),
+                '{"decision":"APPROVE","note":"first"}').statusCode() == 200
+        def stored = reviewRow(held.id)
+
+        when:
+        db.dsl.execute("UPDATE payments SET $change WHERE id = ?::uuid".toString(), held.id)
+
+        then:
+        def refused = thrown(org.jooq.exception.DataAccessException)
+        refused.message.contains("review metadata is written once")
+        reviewRow(held.id) == stored
+
+        where:
+        change << ["review_note = 'second'", "review_decision = 'DECLINE'", "reviewed_at = now() + interval '1 day'",
+                   "reviewed_by = NULL, reviewed_at = NULL, review_decision = NULL, review_note = NULL"]
+    }
+
+    def "a NUL in a review note is 400 VALIDATION_FAILED, writes nothing, and leaves the key free"() {
+        given:
+        def source = funded(20_000)
+        def destination = LedgerFixtures.accountFor(db.dsl, alice.id)
+        def held = json(transfer(alice, newKey(), source, destination, 12_000, null))
+        assert held.status == "REVIEW_REQUIRED"
+        def key = newKey()
+
+        when:
+        def rejected = api.post("/v1/admin/reviews/$held.id", operator.bearer, key,
+                '{"decision":"APPROVE","note":"ok\\u0000no"}')
+
+        then:
+        rejected.statusCode() == 400
+        json(rejected).code == "VALIDATION_FAILED"
+        json(rejected).errors*.field == ["note"]
+        db.dsl.fetchValue("SELECT status FROM payments WHERE id = ?::uuid", held.id) == "REVIEW_REQUIRED"
+        screening(held.id).entry == false
+        balance(source) == 20_000
+
+        when: "the same key with a corrected note"
+        def approved = api.post("/v1/admin/reviews/$held.id", operator.bearer, key,
+                '{"decision":"APPROVE","note":"ok"}')
+
+        then:
+        approved.statusCode() == 200
+        json(approved).status == "POSTED"
+        balance(source) == 8_000
+    }
+
     def "logs carry the decision and the rule code, and not the reference, the key, or a balance"() {
         given:
         def source = funded(40_000)
@@ -275,11 +509,19 @@ class FraudApiSpec extends Specification {
     }
 
     private HttpResponse transfer(TestCaller caller, String key, UUID source, UUID destination, long amount, String reference) {
+        postTransfer(api, caller, key, source, destination, amount, reference)
+    }
+
+    private HttpResponse destTransfer(TestCaller caller, String key, UUID source, UUID destination, long amount, String reference) {
+        postTransfer(destApi, caller, key, source, destination, amount, reference)
+    }
+
+    private HttpResponse postTransfer(ApiClient client, TestCaller caller, String key, UUID source, UUID destination, long amount, String reference) {
         def fields = [sourceAccountId: source.toString(), destinationAccountId: destination.toString(), amountMinor: amount, currency: "EUR"]
         if (reference != null) {
             fields.reference = reference
         }
-        api.post("/v1/transfers", caller.bearer, key, groovy.json.JsonOutput.toJson(fields))
+        client.post("/v1/transfers", caller.bearer, key, groovy.json.JsonOutput.toJson(fields))
     }
 
     private UUID funded(long amount) {
@@ -310,6 +552,15 @@ class FraudApiSpec extends Specification {
 
     // The claim a V7 server (#15) sends for every POST, copied from PostgreSQL's statement log.
     private static final String V7_CLAIM = 'insert into "public"."idempotency_keys" ("caller_id", "operation", "idempotency_key", "request_hash") values (cast(? as uuid), ?, ?, ?) on conflict ("caller_id", "operation", "idempotency_key") do nothing'
+
+    private List reviewRow(String transferId) {
+        def row = db.dsl.fetchOne("""
+                SELECT reviewed_by::text, review_decision, review_note, reviewed_at IS NOT NULL AS stamped
+                FROM payments WHERE id = ?::uuid
+                """, transferId)
+        assert row.get(3, Boolean)
+        [row.get(0, String), row.get(1, String), row.get(2, String)]
+    }
 
     private Map screening(String transferId) {
         def row = db.dsl.fetchOne("""

@@ -85,6 +85,25 @@ class RequestBodySpec extends Specification {
         "140 characters"                     | """{"reference":"${'r' * 140}"}"""         | "r" * 140
         "140 accented characters"            | """{"reference":"${'é' * 140}"}"""         | "é" * 140
         "140 emoji (two UTF-16 units each)"  | """{"reference":"${'😀' * 140}"}"""         | "😀" * 140
+        "a tab"                              | '{"reference":"a\\tb"}'                    | "a\tb"
+        "a line feed"                        | '{"reference":"a\\nb"}'                    | "a\nb"
+        "a carriage return"                  | '{"reference":"a\\rb"}'                    | "a\rb"
+    }
+
+    def "an optional text field with #why is rejected"() {
+        when:
+        def text = RequestBody.parse(raw, ["reference"] as Set, errors).optionalText("reference", 140)
+
+        then:
+        text == null
+        errors == [new Problem.FieldError("reference", "must not contain control characters")]
+
+        where:
+        why                    | raw
+        "an embedded NUL"      | '{"reference":"abc\\u0000def"}'
+        "a bell"               | '{"reference":"abc\\u0007def"}'
+        "a unit separator"     | '{"reference":"abc\\u001fdef"}'
+        "DEL"                  | '{"reference":"abc\\u007fdef"}'
     }
 
     def "an optional text field that is #why is rejected"() {

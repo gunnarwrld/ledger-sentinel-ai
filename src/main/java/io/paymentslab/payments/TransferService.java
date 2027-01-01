@@ -118,7 +118,7 @@ public final class TransferService {
      * @throws InvalidStateTransitionException unless the transfer is REVIEW_REQUIRED
      * @throws HoldSourceNotOwnedException on approval, if the recorded caller does not own the source
      */
-    public Transfer review(DSLContext tx, UUID transferId, boolean approve) {
+    public Transfer review(DSLContext tx, UUID transferId, boolean approve, UUID operatorId, String note) {
         PaymentsRecord payment = tx.selectFrom(PAYMENTS).where(PAYMENTS.ID.eq(transferId)).forNoKeyUpdate().fetchOne();
         if (payment == null) {
             throw new TransferNotFoundException();
@@ -132,7 +132,7 @@ public final class TransferService {
         Decision screened = decisionOf(payment);
         if (!approve) {
             return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.RISK_DECLINED, null, screened,
-                    "transfer.declined");
+                    "transfer.declined", operatorId, "DECLINE", note);
         }
         TransferCommand command = commandFrom(payment);
         // create() checked ownership, but a hold imported from before screening never went through it.
@@ -141,13 +141,14 @@ public final class TransferService {
         }
         try {
             UUID entryId = ledger.post(tx, entry(command)).entryId();
-            return finishReview(tx, payment, PaymentStatus.POSTED, null, entryId, screened, "transfer.posted");
+            return finishReview(tx, payment, PaymentStatus.POSTED, null, entryId, screened, "transfer.posted",
+                    operatorId, "APPROVE", note);
         } catch (InsufficientFundsException refused) {
             return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.INSUFFICIENT_FUNDS, null, screened,
-                    "transfer.declined");
+                    "transfer.declined", operatorId, "APPROVE", note);
         } catch (AccountNotActiveException refused) {
             return finishReview(tx, payment, PaymentStatus.DECLINED, DeclineReason.ACCOUNT_NOT_ACTIVE, null, screened,
-                    "transfer.declined");
+                    "transfer.declined", operatorId, "APPROVE", note);
         }
     }
 
@@ -251,11 +252,15 @@ public final class TransferService {
 
     private Transfer finishReview(
             DSLContext tx, PaymentsRecord payment, PaymentStatus status, DeclineReason declineReason, UUID entryId,
-            Decision screened, String eventType) {
+            Decision screened, String eventType, UUID operatorId, String reviewDecision, String note) {
         PaymentsRecord updated = tx.update(PAYMENTS)
                 .set(PAYMENTS.STATUS, status.name())
                 .set(PAYMENTS.DECLINE_REASON, declineReason == null ? null : declineReason.name())
                 .set(PAYMENTS.JOURNAL_ENTRY_ID, entryId)
+                .set(PAYMENTS.REVIEWED_BY, operatorId)
+                .set(PAYMENTS.REVIEWED_AT, DSL.currentOffsetDateTime())
+                .set(PAYMENTS.REVIEW_DECISION, reviewDecision)
+                .set(PAYMENTS.REVIEW_NOTE, note)
                 .set(PAYMENTS.UPDATED_AT, DSL.currentOffsetDateTime())
                 .where(PAYMENTS.ID.eq(payment.getId()))
                 .and(PAYMENTS.STATUS.eq(PaymentStatus.REVIEW_REQUIRED.name()))
@@ -311,7 +316,8 @@ public final class TransferService {
         return new Transfer(row.getId(), row.getCallerId(), PaymentStatus.valueOf(row.getStatus()),
                 row.getDeclineReason() == null ? null : DeclineReason.valueOf(row.getDeclineReason()),
                 row.getSourceAccountId(), row.getDestAccountId(), row.getAmountMinor(), row.getCurrency(),
-                row.getReference(), row.getCreatedAt());
+                row.getReference(), row.getCreatedAt(),
+                row.getReviewedBy(), row.getReviewedAt(), row.getReviewDecision(), row.getReviewNote());
     }
 
     /**

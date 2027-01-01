@@ -111,6 +111,73 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2027-01-01 · Request ids, JSON logs and Prometheus metrics (#22)
+
+**RequestIdsSpec, LogbackJsonSpec, ObservabilityApiSpec, AuthApiSpec, TransferApiSpec, AccountApiSpec, ErrorResponsesApiSpec, PoolExhaustionApiSpec, OpenApiContractSpec and CreateCallerCommandSpec VERIFIED.** This work is proposed, not decided.
+
+Every HTTP answer now carries `X-Request-Id`. A missing or unsafe value is replaced with a UUIDv4 and is never echoed or logged. Problem bodies use the same id as `correlationId`. Logs are JSON on stderr with MDC `requestId`, `callerId`, `httpMethod` and `route`. `GET /metrics` is public, matching OpenAPI `security: []` and "Internal network only"; labels are route templates, never ids. Proposed: Micrometer 1.15.12 and logstash-logback-encoder 8.1 (Jackson 2, Logback 1.6). Encoder 9.0 needs Jackson 3, so it was not used. `LOG_FORMAT=plain` was not added.
+
+- Red: `test --tests '*RequestIdsSpec'`, 13 tests, 13 failed (`RequestIds` missing). `integrationTest --tests '*ObservabilityApiSpec'`, 10 tests, 10 failed (no `X-Request-Id`, `/metrics` 404).
+- Green: those specs plus the related API specs, all passed. Full run: `test integrationTest`, unit 251 / 0 failed / 0 skipped, integration 464 / 0 failed / 0 skipped.
+
+Review of that change, same day. Four things were wrong and are fixed, each with a spec:
+
+- A transfer was counted inside its transaction, so a commit that failed and was retried counted a transfer that never existed, up to three times. Outcomes are now counted once, after the commit, in `HttpApi.executeTransfer` and `Idempotency.execute`. Red: 3 counted instead of 0.
+- Each scrape ran three counts over `outbox_events`, for anyone who could reach the port and before the runtime user check (ADR 0011). Now one query covers the three gauges, its answer is kept for ten seconds, and the gate is asked first. Unknown is NaN, not 0.
+- The HTTP method went into a label as the client sent it, so made-up methods created series without limit. Unknown methods now share `OTHER`.
+- The spec for the JSON logs only searched `logback.xml` for words. It now encodes an event and parses the line.
+
+Not measured yet from DESIGN §12: fraud decisions per rule, outbox age and delivery retries. Full run after the review: unit 256 / 0 failed / 0 skipped, integration 466 / 0 failed / 0 skipped, on a local PostgreSQL 18.7 without Docker.
+
+### 2026-12-31 · Persist operator review attribution and note (#28)
+
+**FraudApiSpec, RuntimeRoleSpec, MigrationSpec, TransferApiSpec, ReversalApiSpec and OpenApiContractSpec VERIFIED.** This work is proposed, not decided.
+
+V12 stores `reviewed_by`, `reviewed_at`, `review_decision` (`APPROVE` or `DECLINE`, matching the API) and `review_note`. A trigger writes them once. Operators see them; customers do not. The note is not logged and not put in an event.
+
+- Red: `integrationTest --tests '*FraudApiSpec' --tests '*RuntimeRoleSpec'`, 28 tests, 2 failed. Review responses had no `reviewedBy`; `reviewed_by` did not exist.
+- Green: those specs plus MigrationSpec, TransferApiSpec, ReversalApiSpec and OpenApiContractSpec, all passed.
+
+### 2026-12-31 · Extend invariant checks and check-invariants (#24)
+
+**InvariantCheckerSpec, CheckInvariantsCommandSpec, MaintenanceCommandsSpec, FraudUpgradeSpec and JournalActorMigrationSpec VERIFIED.** This work is proposed, not decided.
+
+I12 already checked posted amounts. Added the reversal-link check, I13 for missing outbox events, a per-currency trial balance, `--json`, and a REPEATABLE READ READ ONLY snapshot for the command. CLOSED is a status, but accounts can be closed with a balance today, so that check was left out.
+
+- Red: `integrationTest --tests '*InvariantCheckerSpec' --tests '*CheckInvariantsCommandSpec'`, 16 tests, 6 failed. I12b and I13 were not reported; `trialBalance` and the `--json` command signature were missing.
+- Green: those specs plus MaintenanceCommandsSpec, FraudUpgradeSpec and JournalActorMigrationSpec, all passed. Upgrade fixtures now insert the outbox rows I13 requires.
+
+### 2026-12-31 · Fail fast Redis reconnects in RedisVelocityStore (#29)
+
+**RedisVelocityStoreSpec, RedisVelocitySpec and FraudOutageSpec VERIFIED.** This work is proposed, not decided.
+
+The connection field is volatile. Connect runs outside the monitor. A failed connect starts a wait from 200 ms up to 2 s on the injected clock; other callers fail fast and the transfer goes to REVIEW. After Redis is back, the same process reconnects.
+
+- Red: `test --tests '*RedisVelocityStoreSpec'`, 3 tests, 2 failed. Ten concurrent blackhole calls took 6476 ms; ten calls after a failure took 6001 ms.
+- Green: `test --tests '*RedisVelocityStoreSpec' integrationTest --tests '*RedisVelocitySpec' --tests '*FraudOutageSpec'`, all passed.
+
+### 2026-12-31 · Reject control characters in optional request text (#30)
+
+**RequestBodySpec, TransferApiSpec and FraudApiSpec VERIFIED.** This work is proposed, not decided.
+
+`RequestBody.optionalText` now rejects U+0000 and the other C0 controls plus DEL. Tab, line feed and carriage return stay allowed, as they were. A rejected body is 400 with a field error, stores nothing, and does not consume the idempotency key.
+
+- Red: `test --tests '*RequestBodySpec'`, 52 tests, 4 failed. NUL, bell, unit separator and DEL were accepted.
+- Green: `test --tests '*RequestBodySpec' integrationTest --tests '*TransferApiSpec' --tests '*FraudApiSpec' --tests '*OpenApiContractSpec'`, RequestBodySpec 52 passed, TransferApiSpec and FraudApiSpec including the new NUL cases passed, OpenApiContractSpec 3 passed.
+
+The API red run was not captured: Gradle stopped after the unit failures.
+
+### 2026-12-31 · Count only POSTED payments as known destinations (#27)
+
+**FraudApiSpec VERIFIED.** This work is proposed, not decided. The owner has not written a rationale.
+
+`FraudScreen` now treats a destination as known only when a payment from that source to that destination is `POSTED`. A prior `REVIEW_REQUIRED`, `DECLINED` or `REVERSED` row does not. Proposed, still open for the owner: a payment that was reversed later does not keep the destination known.
+
+- Red: `integrationTest --tests '*FraudApiSpec'` with the new cases, 12 tests, 4 failed. Later transfers posted after REVIEW_REQUIRED, insufficient-funds DECLINED, operator DECLINE, and REVERSED.
+- Green: same command, 12 tests, 0 failed.
+
+The existing `payments_source_created_idx` is `(source_account_id, created_at)`. No new index was added.
+
 ### 2026-12-29 · Cover remaining statement cursor spellings
 
 **Unit specs VERIFIED on the isolated route. HTTP spec VERIFIED in CI.** This work is

@@ -14,12 +14,19 @@ reference, the idempotency key or a balance.
 | `AMOUNT_THRESHOLD` | amount ≥ review threshold | REVIEW |
 | `VELOCITY_WINDOW` | more than N attempts from the source in the last 60 s | REVIEW |
 | `DAILY_SUM` | sum of those attempt amounts over 24 h is above the limit | REVIEW |
-| `NEW_DESTINATION` | first payment from this source to this destination, amount above X | REVIEW |
+| `NEW_DESTINATION` | no payment from this source to this destination is POSTED now, amount above X | REVIEW |
 | `VELOCITY_UNAVAILABLE` | Redis did not answer | REVIEW |
 
 `REVIEW_REQUIRED` and `DECLINED` payments have no journal entry. `POST /v1/admin/reviews/{id}` lets
 an operator approve or decline a review. Approval posts only if the accounts are open and the
-balance still covers the amount.
+balance still covers the amount. The operator id, the time, the decision they sent (`APPROVE` or
+`DECLINE`) and the optional note are stored on the payment in the same transaction. The note is
+shown to operators only, never logged, and never put in an event.
+
+`NEW_DESTINATION` treats a destination as known only when a payment from that source to that
+destination is `POSTED` at screening time. A prior `REVIEW_REQUIRED` or `DECLINED` attempt does
+not. A payment that was reversed later is `REVERSED`, so it does not keep the destination known.
+That last point is a coordinator proposal for this round and is still open for the owner.
 
 Velocity is one Lua script: trim scores at or below `now − window` (so `now − window` is outside
 and `now − window + 1ms` is inside), `ZADD NX`, `ZCARD`, `PEXPIRE`. The same script keeps the 24 h

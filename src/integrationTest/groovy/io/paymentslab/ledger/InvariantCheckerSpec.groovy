@@ -161,6 +161,9 @@ class InvariantCheckerSpec extends Specification {
                 currency, amount_minor, status, journal_entry_id, fraud_ruleset, fraud_outcome, fraud_reasons)
                 VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 2000, 'POSTED', ?::uuid, 'v1', 'APPROVE', '{}')""",
                 payment, owner, "idem-$payment".toString(), alice, bob, entry)
+        db.dsl.execute("""INSERT INTO outbox_events (event_id, aggregate_type, aggregate_id, event_type, payload)
+                VALUES (?::uuid, 'transfer', ?::uuid, 'transfer.posted', '{}'::jsonb)""",
+                UUID.randomUUID(), payment)
 
         expect: "the matching amount is clean"
         !invariants.check(db.dsl).any { it.invariant() == "I12" }
@@ -172,6 +175,75 @@ class InvariantCheckerSpec extends Specification {
         def found = invariants.check(db.dsl)
         found*.invariant() == ["I12"]
         found[0].detail().contains(payment.toString())
+    }
+
+    def "reports a reversed payment whose reversal entry does not point back to its own entry (I12)"() {
+        given:
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
+        def first = db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 10_00)) }.entryId()
+        def second = db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 10_00)) }.entryId()
+        def firstReversal = db.inTransaction { tx -> ledger.reverse(tx, first, actor) }.entryId()
+        def secondReversal = db.inTransaction { tx -> ledger.reverse(tx, second, actor) }.entryId()
+        def owner = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice)
+        def payment = UUID.randomUUID()
+        db.dsl.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
+                currency, amount_minor, status, journal_entry_id, reversal_entry_id, reversed_by,
+                fraud_ruleset, fraud_outcome, fraud_reasons)
+                VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 1000, 'REVERSED', ?::uuid, ?::uuid, ?::uuid,
+                'v1', 'APPROVE', '{}')""",
+                payment, owner, "idem-$payment".toString(), alice, bob, first, firstReversal, actor)
+        db.dsl.execute("""INSERT INTO outbox_events (event_id, aggregate_type, aggregate_id, event_type, payload)
+                VALUES (?::uuid, 'transfer', ?::uuid, 'transfer.posted', '{}'::jsonb),
+                       (?::uuid, 'transfer', ?::uuid, 'transfer.reversed', '{}'::jsonb)""",
+                UUID.randomUUID(), payment, UUID.randomUUID(), payment)
+
+        expect: "a matching reversal link is clean for I12"
+        !invariants.check(db.dsl).any { it.invariant() == "I12" && it.detail().contains(payment.toString()) }
+
+        when: "the payment names the other transfer's reversal entry"
+        db.dsl.execute("UPDATE payments SET reversal_entry_id = ?::uuid WHERE id = ?::uuid", secondReversal, payment)
+
+        then:
+        def found = invariants.check(db.dsl)
+        found.any { it.invariant() == "I12" && it.detail().contains(payment.toString()) }
+    }
+
+    def "reports a posted payment that has no transfer.posted outbox event (I13)"() {
+        given:
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
+        def entry = db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 20_00)) }.entryId()
+        def owner = db.dsl.fetchValue("SELECT owner_id FROM accounts WHERE id = ?::uuid", alice)
+        def payment = UUID.randomUUID()
+        db.dsl.execute("""INSERT INTO payments (id, caller_id, idempotency_key, source_account_id, dest_account_id,
+                currency, amount_minor, status, journal_entry_id, fraud_ruleset, fraud_outcome, fraud_reasons)
+                VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?::uuid, 'EUR', 2000, 'POSTED', ?::uuid, 'v1', 'APPROVE', '{}')""",
+                payment, owner, "idem-$payment".toString(), alice, bob, entry)
+
+        when:
+        def found = invariants.check(db.dsl)
+
+        then:
+        found.any { it.invariant() == "I13" && it.detail().contains(payment.toString()) }
+    }
+
+    def "trial balance reports zero net, customer and system sums, and counts after funding, transfer and reversal"() {
+        given:
+        db.inTransaction { tx -> new FundingService(ledger).fund(tx, actor, alice, TransferAmount.of(50_00, EUR)) }
+        def entry = db.inTransaction { tx -> ledger.post(tx, transfer(alice, bob, 20_00)) }.entryId()
+        db.inTransaction { tx -> ledger.reverse(tx, entry, actor) }
+
+        when:
+        def rows = invariants.trialBalance(db.dsl)
+        def eur = rows.find { it.currency() == "EUR" }
+
+        then:
+        eur != null
+        eur.netBalanceSumMinor() == 0
+        eur.customerBalanceSumMinor() + eur.systemBalanceSumMinor() == 0
+        eur.customerBalanceSumMinor() == 50_00
+        eur.accountCount() >= 3
+        eur.journalEntryCount() == 3
+        eur.postingCount() == 6
     }
 
     private JournalEntryRequest transfer(UUID from, UUID to, long minor) {

@@ -121,10 +121,30 @@ final class RequestBody {
         }
         JsonNode value = root.get(field);
         if (value.isTextual() && value.textValue().codePointCount(0, value.textValue().length()) <= maxLength) {
-            return value.textValue();
+            String text = value.textValue();
+            if (hasUnsafeControl(text)) {
+                errors.add(new Problem.FieldError(field, "must not contain control characters"));
+                return null;
+            }
+            return text;
         }
         errors.add(new Problem.FieldError(field, "must be a string of at most " + maxLength + " characters"));
         return null;
+    }
+
+    /**
+     * PostgreSQL text cannot store U+0000. Other C0 controls and DEL are rejected so a stored
+     * value cannot break a log line. Tab, line feed and carriage return stay allowed.
+     */
+    private static boolean hasUnsafeControl(String text) {
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            if (cp != '\t' && cp != '\n' && cp != '\r' && (cp < 0x20 || cp == 0x7F)) {
+                return true;
+            }
+            i += Character.charCount(cp);
+        }
+        return false;
     }
 
     /** The field's value, or null after recording why there is none. */

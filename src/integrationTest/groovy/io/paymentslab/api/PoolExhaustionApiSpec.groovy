@@ -76,8 +76,9 @@ class PoolExhaustionApiSpec extends Specification {
         response.statusCode() == 503
         contentType(response).startsWith("application/problem+json")
         response.headers().firstValue("Retry-After").orElse(null) == "1"
-        body == [type: "about:blank", title: "Service Unavailable", status: 503, code: "DEPENDENCY_UNAVAILABLE",
+        body.findAll { it.key != "correlationId" } == [type: "about:blank", title: "Service Unavailable", status: 503, code: "DEPENDENCY_UNAVAILABLE",
                  detail: "A dependency is unavailable. Nothing was changed; retry shortly."]
+        body.correlationId == response.headers().firstValue("X-Request-Id").orElse(null)
         ContractSchemas.violations(body, "Problem") == []
         !response.body().toLowerCase().contains("connection")
         !response.body().toLowerCase().contains("sql")

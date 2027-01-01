@@ -2,10 +2,14 @@ package io.paymentslab.ledger;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.jooq.DSLContext;
 import org.jooq.Record;
+import org.jooq.impl.DSL;
 
 /**
  * Re-checks the ledger invariants (DESIGN §5) with plain SQL, so the same queries can be pasted
@@ -21,6 +25,18 @@ import org.jooq.Record;
 public final class InvariantChecker {
 
     public record Violation(String invariant, String detail) {}
+
+    public record TrialBalance(
+            String currency,
+            long customerBalanceSumMinor,
+            long systemBalanceSumMinor,
+            long netBalanceSumMinor,
+            long accountCount,
+            long journalEntryCount,
+            long postingCount,
+            Map<String, Long> paymentCountByStatus,
+            long pendingOutboxCount,
+            long deadOutboxCount) {}
 
     /**
      * {@code evidence} names a table a migration filled with the exact entries a check exempts. When
@@ -114,6 +130,30 @@ public final class InvariantChecker {
                               AND d.account_id = p.dest_account_id
                               AND d.amount_minor = p.amount_minor
                               AND d.currency = p.currency))"""),
+            new Check("I12", "reversed payment reversal entry does not point back to its own entry", """
+                    SELECT p.id::text
+                    FROM payments p
+                    WHERE p.status = 'REVERSED'
+                      AND NOT EXISTS (
+                        SELECT 1 FROM journal_entries r
+                        WHERE r.id = p.reversal_entry_id
+                          AND r.kind = 'REVERSAL'
+                          AND r.reverses_id = p.journal_entry_id)"""),
+            new Check("I13", "payment missing its outbox event", """
+                    SELECT p.id::text
+                    FROM payments p
+                    WHERE (p.status IN ('POSTED', 'REVERSED') AND NOT EXISTS (
+                            SELECT 1 FROM outbox_events e
+                            WHERE e.aggregate_id = p.id AND e.event_type = 'transfer.posted'))
+                       OR (p.status = 'DECLINED' AND NOT EXISTS (
+                            SELECT 1 FROM outbox_events e
+                            WHERE e.aggregate_id = p.id AND e.event_type = 'transfer.declined'))
+                       OR (p.status = 'REVERSED' AND NOT EXISTS (
+                            SELECT 1 FROM outbox_events e
+                            WHERE e.aggregate_id = p.id AND e.event_type = 'transfer.reversed'))
+                       OR (p.status = 'REVIEW_REQUIRED' AND NOT EXISTS (
+                            SELECT 1 FROM outbox_events e
+                            WHERE e.aggregate_id = p.id AND e.event_type = 'transfer.review'))"""),
             // The only entries allowed no actor are those V11 recorded by id (pre-V11 fundings, whose
             // operator lived only in idempotency snapshots, and entries written outside the API).
             new Check("I9b", "entry without an actor that V11 did not record", """
@@ -129,6 +169,15 @@ public final class InvariantChecker {
                         SELECT 1 FROM pg_constraint
                         WHERE conname = 'journal_entries_actor_required' AND conrelid = 'journal_entries'::regclass)"""));
 
+    /** One REPEATABLE READ READ ONLY snapshot for the whole command. */
+    public static <T> T inReadOnlySnapshot(DSLContext db, Function<DSLContext, T> work) {
+        return db.transactionResult(configuration -> {
+            DSLContext tx = DSL.using(configuration);
+            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+            return work.apply(tx);
+        });
+    }
+
     public List<Violation> check(DSLContext db) {
         List<Violation> violations = new ArrayList<>();
         for (Check check : CHECKS) {
@@ -142,6 +191,39 @@ public final class InvariantChecker {
             }
         }
         return violations;
+    }
+
+    public List<TrialBalance> trialBalance(DSLContext db) {
+        List<TrialBalance> rows = new ArrayList<>();
+        for (Record currencyRow : db.fetch("SELECT DISTINCT currency FROM accounts ORDER BY currency")) {
+            String currency = currencyRow.get(0, String.class).trim();
+            long customer = number(db.fetchValue(
+                    "SELECT coalesce(sum(balance_minor), 0) FROM accounts WHERE currency = ? AND kind = 'CUSTOMER'",
+                    currency));
+            long system = number(db.fetchValue(
+                    "SELECT coalesce(sum(balance_minor), 0) FROM accounts WHERE currency = ? AND kind = 'SYSTEM'",
+                    currency));
+            long accounts = number(db.fetchValue("SELECT count(*) FROM accounts WHERE currency = ?", currency));
+            long entries = number(db.fetchValue("SELECT count(*) FROM journal_entries WHERE currency = ?", currency));
+            long postings = number(db.fetchValue("SELECT count(*) FROM postings WHERE currency = ?", currency));
+            Map<String, Long> byStatus = new LinkedHashMap<>();
+            for (Record statusRow : db.fetch(
+                    "SELECT status, count(*) FROM payments WHERE currency = ? GROUP BY status ORDER BY status",
+                    currency)) {
+                byStatus.put(statusRow.get(0, String.class), statusRow.get(1, Long.class));
+            }
+            long pending = number(db.fetchValue(
+                    "SELECT count(*) FROM outbox_events WHERE status = 'PENDING'"));
+            long dead = number(db.fetchValue(
+                    "SELECT count(*) FROM outbox_events WHERE status = 'DEAD'"));
+            rows.add(new TrialBalance(currency, customer, system, customer + system, accounts, entries, postings,
+                    byStatus, pending, dead));
+        }
+        return rows;
+    }
+
+    private static long number(Object value) {
+        return value == null ? 0L : ((Number) value).longValue();
     }
 
     private static boolean tableExists(DSLContext db, String table) {

@@ -60,6 +60,14 @@ class RuntimeRoleSpec extends Specification {
         "SELECT flyway_schema_history"             | "permission denied"  | "SELECT * FROM flyway_schema_history"
     }
 
+    def "payments_app can update review metadata columns"() {
+        when:
+        appDb.execute("UPDATE payments SET reviewed_by = reviewed_by, reviewed_at = reviewed_at, review_decision = review_decision, review_note = review_note WHERE false")
+
+        then:
+        noExceptionThrown()
+    }
+
     def "funding, a transfer, a reversal and an account opening all succeed, and invariants hold"() {
         App app = null
         given:

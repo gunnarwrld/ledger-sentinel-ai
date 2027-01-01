@@ -2,6 +2,7 @@ package io.paymentslab.platform;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.micrometer.core.instrument.MeterRegistry;
 import javax.sql.DataSource;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
@@ -14,6 +15,10 @@ public final class Database implements AutoCloseable {
     private final DSLContext dsl;
 
     public Database(AppConfig config) {
+        this(config, null);
+    }
+
+    public Database(AppConfig config, MeterRegistry metrics) {
         HikariConfig hikari = new HikariConfig();
         hikari.setPoolName("payments-db");
         hikari.setJdbcUrl(config.dbUrl());
@@ -29,6 +34,9 @@ public final class Database implements AutoCloseable {
         // Server error details can quote the failing row (for example a transfer's free-text
         // reference), and error messages end up in logs. Keep only the message itself.
         hikari.addDataSourceProperty("logServerErrorDetail", "false");
+        if (metrics != null) {
+            hikari.setMetricRegistry(metrics);
+        }
         this.dataSource = new HikariDataSource(hikari);
         this.dsl = DSL.using(dataSource, SQLDialect.POSTGRES);
     }

@@ -66,6 +66,10 @@ class FraudUpgradeSpec extends Specification {
                     VALUES (?::uuid, ?::uuid, 'legacy-declined', ?::uuid, ?::uuid, 'EUR', 5000, 'DECLINED',
                             'INSUFFICIENT_FUNDS')""",
                     declined, alice.id, source, dest)
+            tx.execute("""INSERT INTO outbox_events (event_id, aggregate_type, aggregate_id, event_type, payload)
+                    VALUES (?::uuid, 'transfer', ?::uuid, 'transfer.posted', '{}'::jsonb),
+                           (?::uuid, 'transfer', ?::uuid, 'transfer.declined', '{}'::jsonb)""",
+                    UUID.randomUUID(), posted, UUID.randomUUID(), declined)
         }
 
         when: "the remaining migrations run on the populated database"

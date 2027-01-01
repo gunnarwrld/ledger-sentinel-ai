@@ -55,8 +55,11 @@ dependencies {
     implementation(libs.lettuce)
     implementation(libs.jackson.databind)
     implementation(libs.slf4j.api)
+    implementation(libs.micrometer.core)
+    implementation(libs.micrometer.registry.prometheus)
     runtimeOnly(libs.postgresql)
     runtimeOnly(libs.logback.classic)
+    runtimeOnly(libs.logstash.logback.encoder)
 
     "codegenImplementation"(libs.jooq.codegen)
     "codegenImplementation"(libs.flyway.core)
@@ -69,6 +72,7 @@ dependencies {
     testImplementation(libs.groovy)
     testImplementation(libs.groovy.json)
     testImplementation(libs.groovy.yaml)
+    testImplementation(libs.logback.classic)
     testImplementation(platform(libs.junit.bom))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
@@ -111,6 +115,7 @@ tasks.withType<Test>().configureEach {
     inputs.file("docker-compose.yml").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("docs/api/openapi.yaml").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("scripts/outbox-crash.sh").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("src/main/resources/logback.xml").withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging {
         events("passed", "skipped", "failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

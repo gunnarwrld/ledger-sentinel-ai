@@ -28,6 +28,8 @@ public final class RedisVelocityStore implements VelocityStore {
 
     private static final Logger log = LoggerFactory.getLogger(RedisVelocityStore.class);
     private static final Duration TIMEOUT = Duration.ofMillis(500);
+    static final Duration INITIAL_RECONNECT_WAIT = Duration.ofMillis(200);
+    static final Duration MAX_RECONNECT_WAIT = Duration.ofSeconds(2);
 
     /**
      * KEYS: attempt zset, amount hash, daily zset.
@@ -79,8 +81,11 @@ public final class RedisVelocityStore implements VelocityStore {
 
     private final RedisClient client;
     private final Clock clock;
-    private StatefulRedisConnection<String, String> connection; // guarded by this
-    private boolean closed;
+    private volatile StatefulRedisConnection<String, String> connection;
+    private volatile boolean closed;
+    private volatile long nextConnectAtMillis;
+    private long reconnectWaitMillis = INITIAL_RECONNECT_WAIT.toMillis(); // guarded by this
+    private boolean connecting; // guarded by this
 
     public RedisVelocityStore(String redisUrl, Clock clock) {
         this.clock = clock;
@@ -124,14 +129,19 @@ public final class RedisVelocityStore implements VelocityStore {
     }
 
     @Override
-    public synchronized void close() {
-        if (closed) {
-            return;
-        }
-        closed = true;
-        if (connection != null) {
-            connection.close();
+    public void close() {
+        StatefulRedisConnection<String, String> toClose;
+        synchronized (this) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            toClose = connection;
             connection = null;
+            notifyAll();
+        }
+        if (toClose != null) {
+            toClose.close();
         }
         client.shutdown(0, 2, TimeUnit.SECONDS);
     }
@@ -142,13 +152,54 @@ public final class RedisVelocityStore implements VelocityStore {
             return current;
         }
         synchronized (this) {
-            if (closed) {
-                throw new IllegalStateException("velocity store is closed");
+            while (true) {
+                if (closed) {
+                    throw new IllegalStateException("velocity store is closed");
+                }
+                current = this.connection;
+                if (current != null && current.isOpen()) {
+                    return current;
+                }
+                if (clock.instant().toEpochMilli() < nextConnectAtMillis) {
+                    throw new IllegalStateException("velocity store reconnect cooling down");
+                }
+                if (!connecting) {
+                    connecting = true;
+                    break;
+                }
+                try {
+                    wait(TIMEOUT.toMillis());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("velocity store connect interrupted");
+                }
             }
-            if (connection == null || !connection.isOpen()) {
-                connection = client.connect();
+        }
+        try {
+            // Connect outside the monitor so a timeout cannot pin every caller, or a database
+            // connection those callers still hold (threat T14).
+            StatefulRedisConnection<String, String> opened = client.connect();
+            synchronized (this) {
+                connecting = false;
+                notifyAll();
+                if (closed) {
+                    opened.close();
+                    throw new IllegalStateException("velocity store is closed");
+                }
+                connection = opened;
+                nextConnectAtMillis = 0;
+                reconnectWaitMillis = INITIAL_RECONNECT_WAIT.toMillis();
+                return opened;
             }
-            return connection;
+        } catch (RuntimeException failed) {
+            synchronized (this) {
+                connecting = false;
+                long wait = reconnectWaitMillis;
+                nextConnectAtMillis = clock.instant().toEpochMilli() + wait;
+                reconnectWaitMillis = Math.min(MAX_RECONNECT_WAIT.toMillis(), wait * 2);
+                notifyAll();
+            }
+            throw failed;
         }
     }
 

@@ -7,7 +7,7 @@ Ledger Sentinel is a Java 21 backend for internal account-to-account transfers o
 [![CI](https://github.com/gunnarwrld/ledger-sentinel-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/gunnarwrld/ledger-sentinel-ai/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Status:** Phases 1 to 4 of 6 are built and verified: the ledger core, API keys, account opening and fundings, transfers, operator reversals and model-based runs, the outbox relay with crash demos, and deterministic fraud rules with operator review. Two parts of Phase 5 are in as well: a restricted runtime database role, and request size limits. The rest of Phase 5 (metrics, audit trail, hardening) and Phase 6 (benchmarks, local Kubernetes) is planned and not built. Nothing here uses AI or machine learning; the fraud rules are deterministic. It runs locally only; there is no hosted demo. [PROGRESS.md](PROGRESS.md) has the evidence for each phase and records who wrote and decided what.
+> **Status:** Phases 1 to 4 of 6 are built and verified: the ledger core, API keys, account opening and fundings, transfers, operator reversals and model-based runs, the outbox relay with crash demos, and deterministic fraud rules with operator review. Parts of Phase 5 are in as well: a restricted runtime database role, request size limits, request ids with JSON logs, and a first set of Prometheus metrics. The rest of Phase 5 (audit trail, hardening, the remaining metrics) and Phase 6 (benchmarks, local Kubernetes) is planned and not built. Nothing here uses AI or machine learning; the fraud rules are deterministic. It runs locally only; there is no hosted demo. [PROGRESS.md](PROGRESS.md) has the evidence for each phase and records who wrote and decided what.
 
 ## Highlights
 
@@ -75,6 +75,7 @@ docker compose up -d --wait      # PostgreSQL on 127.0.0.1:55432, Redis on 127.0
 # Migrations run as the owner of the tables; the server connects as the restricted payments_app role
 export DB_MIGRATION_USER=payments DB_MIGRATION_PASSWORD=payments-local-only
 ./gradlew run --args=migrate     # apply the Flyway migrations
+./gradlew run --args="check-invariants --json"  # invariant report and trial balance
 ./gradlew run                    # serve on http://127.0.0.1:8080
 curl -s localhost:8080/health/ready
 ```
@@ -142,7 +143,8 @@ The CI run of `main` at 4f82447 passed 650 specs: 221 unit and 429 integration, 
 - Synthetic accounts and transactions only. Only EUR is supported.
 - Outbox events go to an in-process queue, not to an external broker.
 - The fraud rules are simple thresholds and counters on synthetic data. No learned model is built.
-- Authentication is a minimal API key per caller ([ADR 0008](docs/adr/0008-minimal-api-key-auth-in-phase-2.md)). A fuller audit trail and metrics are planned for Phase 5.
+- Authentication is a minimal API key per caller ([ADR 0008](docs/adr/0008-minimal-api-key-auth-in-phase-2.md)). A fuller audit trail is planned for Phase 5.
+- `GET /metrics` needs no key and is meant for an internal network only. Fraud decisions per rule and the age of the outbox are not measured yet.
 - There are no benchmarks yet; throughput is measured in Phase 6.
 - Statements don't return the transfer id of an entry yet. More gaps are listed under "Current known gaps" in [PROGRESS.md](PROGRESS.md).
 

@@ -104,6 +104,89 @@ class RedisVelocitySpec extends Specification {
         second.dailySumMinor() == 40
     }
 
+    def "concurrent record calls against a blackhole do not serialize connect timeouts"() {
+        given:
+        def blackhole = new ServerSocket(0, 50, InetAddress.loopbackAddress)
+        Thread.startDaemon("redis-blackhole") {
+            while (!blackhole.closed) {
+                try {
+                    blackhole.accept()
+                } catch (IOException ignored) {
+                    return
+                }
+            }
+        }
+        def down = new RedisVelocityStore("redis://127.0.0.1:${blackhole.localPort}", clock)
+        int n = 10
+        def start = new CountDownLatch(1)
+        def done = new CountDownLatch(n)
+
+        when:
+        long began = System.nanoTime()
+        n.times {
+            Thread.start {
+                start.await()
+                try {
+                    down.record(UUID.randomUUID(), UUID.randomUUID(), "k", 1)
+                } finally {
+                    done.countDown()
+                }
+            }
+        }
+        start.countDown()
+        def finished = done.await(8, java.util.concurrent.TimeUnit.SECONDS)
+        long elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+
+        then:
+        finished
+        elapsedMs < 2_500
+
+        cleanup:
+        down.close()
+        blackhole.close()
+    }
+
+    def "after Redis returns, the same store records again without a restart"() {
+        given:
+        def redisHostPort = (redisUrl() =~ "redis://([^:/]+):(\\d+)")
+        redisHostPort.find()
+        def relay = new io.paymentslab.support.TcpRelay(redisHostPort.group(1), redisHostPort.group(2) as int)
+        def recovering = new RedisVelocityStore("redis://127.0.0.1:${relay.port()}", Clock.systemUTC())
+        def source = UUID.randomUUID()
+        def caller = UUID.randomUUID()
+        assert recovering.record(source, caller, "up", 1).present
+
+        when:
+        relay.down()
+        def during = recovering.record(source, caller, "down", 1)
+
+        then:
+        during.empty
+
+        when:
+        relay.up()
+        def recovered = waitUntilPresent(recovering, source, caller)
+
+        then:
+        recovered.present
+
+        cleanup:
+        recovering.close()
+        relay.close()
+    }
+
+    private Optional waitUntilPresent(RedisVelocityStore recovering, UUID source, UUID caller) {
+        Optional last = Optional.empty()
+        for (int i = 0; i < 20; i++) {
+            last = recovering.record(source, caller, "back-$i", 1)
+            if (last.present) {
+                return last
+            }
+            Thread.sleep(100)
+        }
+        last
+    }
+
     def "N concurrent attempts on one source count as N"() {
         given:
         int n = 32

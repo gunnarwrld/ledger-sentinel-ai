@@ -96,6 +96,7 @@ are checked against the contract with `ContractSchemas`, which also rejects unde
 | D4 / ADR 0009: insufficient funds or a frozen source or destination → 201 DECLINED with a coarse reason, a stored payment, no entry, no money moved, one `transfer.declined` event; a decline is final for its key | `TransferApiSpec` | integration | VERIFIED (mutation-checked) |
 | T8: someone else's source or an unknown destination → the same 404 as an unknown account, nothing stored; a transfer is readable by its creator and operators only | `TransferApiSpec` | integration | VERIFIED (mutation-checked) |
 | I2/I4/T6: same account on both sides → 422; operators → 403; 10 invalid bodies (amounts 0, −1, max + 1, 1.5, "10", 2^63; USD; 141-character reference; a `status` field; no destination) → 400, nothing stored | `TransferApiSpec` | integration | VERIFIED |
+| A NUL in a transfer `reference` or a review `note` is 400 `VALIDATION_FAILED`, stores nothing, and leaves the idempotency key free for a corrected request | `RequestBodySpec`, `TransferApiSpec`, `FraudApiSpec` | unit, integration | VERIFIED |
 | T9: the reference is stored and returned but never logged (our loggers at TRACE) | `TransferApiSpec` | integration | VERIFIED |
 | I10, crash point C1: a fault after every write, before commit → generic 500 and no payment, entry, posting, balance change, outbox event or key; the same key then posts exactly once | `TransferAtomicitySpec` | integration | VERIFIED |
 | I11: 50 concurrent duplicates → one payment, one entry, identical responses, 49 replays | `TransferConcurrencySpec` | integration | VERIFIED |
@@ -159,6 +160,8 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | SKIP LOCKED batch, exponential backoff, DEAD after 8 attempts; backlog, age and dead count logged | `OutboxRelaySpec` | integration | VERIFIED |
 | Consumer: `processed_events` with `ON CONFLICT DO NOTHING` in the same transaction as `consumer_effects`; redelivery does not repeat the effect | `OutboxRelaySpec`, `OutboxCrashSpec` | integration | VERIFIED |
 | I12: a POSTED payment whose entry moved a different amount is reported; a matching payment is not | `InvariantCheckerSpec` | integration | VERIFIED |
+| I12: a REVERSED payment whose reversal entry does not reverse its own journal entry is reported | `InvariantCheckerSpec` | integration | VERIFIED |
+| I13: a payment missing the outbox event for its status is reported | `InvariantCheckerSpec` | integration | VERIFIED |
 | C1–C5 in-process, and the same points under `kill -9` (`scripts/outbox-crash.sh`); after recovery every committed payment has ≥ 1 delivery and exactly one effect | `OutboxCrashSpec` | integration | VERIFIED |
 | C6 under `kill -9`: an event marked PUBLISHED but never polled is redelivered once after restart, by the recovery and by a restarted `OutboxWorker` | `OutboxCrashSpec` | integration | IMPLEMENTED (runs in CI) |
 | `serve`'s worker (`App.start` with the outbox on, as `payments_app`) publishes and applies a posted transfer's event once | `OutboxDeliveryApiSpec` | integration | VERIFIED (local PostgreSQL 16; waits for the effect and PUBLISHED together) |
@@ -171,16 +174,30 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 |---|---|---|---|
 | Ruleset v1: amount ≥ review threshold → REVIEW; amount ≥ hard cap → DECLINE (both reasons kept); attempts fire only above N; daily sum fires only above the limit; first payment to a new destination fires only above X; Redis-down reviews and a decline still wins | `FraudRulesSpec` | unit | VERIFIED |
 | I14: Lua window excludes `now−w` and includes `now−w+1ms` (attempts and 24 h sum), injected clock; same key counts once; 32 concurrent attempts count as 32 | `RedisVelocitySpec` | integration | VERIFIED |
+| Redis connect is not held under the store lock; concurrent callers fail fast during cooldown; after Redis returns the same store records again | `RedisVelocityStoreSpec`, `RedisVelocitySpec` | unit, integration | VERIFIED |
 | REVIEW_REQUIRED and RISK_DECLINED store the ruleset, outcome and reason codes and write no journal entry; a sub-threshold amount still posts | `FraudApiSpec` | integration | VERIFIED |
+| NEW_DESTINATION fires when earlier transfers to the destination are only REVIEW_REQUIRED, DECLINED or REVERSED; a POSTED payment to that destination stops it | `FraudApiSpec` | integration | VERIFIED |
 | Operator review: approve posts once and replays; decline writes no entry; approve with insufficient funds stores DECLINED(INSUFFICIENT_FUNDS) and no entry; customers get 403; unknown id 404 with a control; a POSTED transfer gets 409 | `FraudApiSpec` | integration | VERIFIED |
+| Review stores operator, time, decision and note; customers never see the note; metadata survives purge; a refused review writes none; `payments_app` can update the new columns | `FraudApiSpec`, `RuntimeRoleSpec` | integration | VERIFIED |
 | Logs contain `ruleset`, `outcome` and reason codes, and not the reference, the idempotency key or the word balance | `FraudApiSpec` | integration | VERIFIED |
 | Upgrade: V10 on a V9 database with payments marks them `UNSCREENED` (ruleset `none`, no reasons); an old POSTED payment reverses through the API as `payments_app` with an `UNSCREENED` event; a new transfer stores a real decision; an `UNSCREENED` insert is refused (23514) | `FraudUpgradeSpec` | integration | IMPLEMENTED (runs in CI) |
 | Both review decisions run as `payments_app` (V10 grants `decline_reason` and `journal_entry_id`) | `FraudApiSpec` | integration | IMPLEMENTED (runs in CI) |
 | Upgrade: a V9 `REVIEW_REQUIRED` payment stays held and `UNSCREENED` (no invented evidence); as `payments_app` an operator approves one (posts) and declines another (`RISK_DECLINED`); events say `UNSCREENED`; invariants clean | `FraudUpgradeSpec` | integration | VERIFIED (local PostgreSQL 16.16) |
 | Upgrade: a V9 `REVIEW_REQUIRED` payment whose caller does not own the source (bob's funded account, alice as caller) cannot be approved: 422 `INVALID_ACCOUNT_COMBINATION`, still held, no entry, no event, balances unchanged; declining it works and moves nothing | `FraudUpgradeSpec` | integration | VERIFIED (local PostgreSQL 16) |
 | After purge, one operator's review key still cannot approve a second held transfer: purge keeps review snapshots, so the API (and a V7 writer's claim, as `payments_app`) gets the stored fingerprint and refuses (422); B stays held with no entry, its events and balances unchanged before and after purge; an independent key approves B | `FraudApiSpec` | integration | VERIFIED (local PostgreSQL 16) |
-| `check-invariants` prints nothing and exits 0 on a clean ledger; prints each violation (I11 for an entry written outside the API) and exits 1 otherwise | `MaintenanceCommandsSpec` | integration | VERIFIED (local PostgreSQL 16) |
+| `check-invariants` prints a trial balance and exits 0 on a clean ledger; prints each violation (I11 for an entry written outside the API) and exits 1 otherwise; `--json` writes violations and the trial balance; an unknown flag exits 2 | `MaintenanceCommandsSpec`, `CheckInvariantsCommandSpec` | integration | VERIFIED |
 | D5: stopping Redis routes the next transfer to REVIEW (`VELOCITY_UNAVAILABLE`), moves no money, and `/health/ready` stays 200 with `redis: DOWN` | `FraudOutageSpec` | integration | VERIFIED |
+| Concurrent transfers during a Redis outage go to REVIEW; account reads stay 200; after Redis returns, posting resumes without a restart | `FraudOutageSpec` | integration | VERIFIED |
+
+## Request ids, logs and metrics (issue #22)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| T7: every answer carries `X-Request-Id`; a safe value is echoed, anything else is replaced; `correlationId` in an error body is the same id | `RequestIdsSpec`, `ObservabilityApiSpec` | unit, integration | VERIFIED |
+| A log entry is one line of JSON on stderr with the request fields, also when the message contains a line break | `LogbackJsonSpec` | unit | VERIFIED |
+| T9: no API key, reference, account, transfer or caller id in a scrape | `ObservabilityApiSpec` | integration | VERIFIED |
+| A transfer and its key are counted once, after the commit; a rolled-back attempt and a replay are not counted as transfers | `ObservabilityApiSpec` | integration | VERIFIED |
+| A scrape runs at most one outbox query every ten seconds and none before the runtime user check; made-up HTTP methods share one label | `MetricsSpec` | unit | VERIFIED |
 
 ## Journal actor attribution (issue #19)
 

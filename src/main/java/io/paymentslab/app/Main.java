@@ -1,12 +1,15 @@
 package io.paymentslab.app;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.paymentslab.ledger.InvariantChecker;
 import io.paymentslab.payments.IdempotencyPurge;
 import io.paymentslab.platform.AppConfig;
 import io.paymentslab.platform.Migrations;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.ToIntFunction;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
@@ -33,7 +36,8 @@ public final class Main {
         switch (command) {
             case "serve" -> serve(config);
             case "migrate" -> migrate(config);
-            case "check-invariants" -> System.exit(checkInvariants(config, System.out));
+            case "check-invariants" -> System.exit(checkInvariants(config, System.out,
+                    List.of(args).subList(1, args.length), System.err));
             case "create-caller" -> System.exit(createCaller(config, List.of(args).subList(1, args.length)));
             case "purge-idempotency" -> purgeIdempotency(config);
             case "enable-idempotency-purge" -> withMaintenanceDb(config, IdempotencyPurge::enable);
@@ -71,14 +75,77 @@ public final class Main {
      * there is none, 1 otherwise. The upgrade runbook runs it before traffic returns.
      */
     static int checkInvariants(AppConfig config, PrintStream out) {
+        return checkInvariants(config, out, List.of(), System.err);
+    }
+
+    static int checkInvariants(AppConfig config, PrintStream out, List<String> args) {
+        return checkInvariants(config, out, args, System.err);
+    }
+
+    /**
+     * Prints one line per invariant violation (DESIGN §5), as the migration user. Exit code 0 when
+     * there is none, 1 otherwise, 2 on a bad flag. The upgrade runbook runs it before traffic returns.
+     */
+    static int checkInvariants(AppConfig config, PrintStream out, List<String> args, PrintStream err) {
+        boolean json = false;
+        for (String arg : args) {
+            if ("--json".equals(arg)) {
+                json = true;
+            } else {
+                err.println("error: unknown flag " + arg);
+                err.println("usage: payments-lab check-invariants [--json]");
+                return 2;
+            }
+        }
         List<InvariantChecker.Violation> violations = new ArrayList<>();
+        List<InvariantChecker.TrialBalance> trial = new ArrayList<>();
         withMaintenanceDb(config, db -> {
-            violations.addAll(new InvariantChecker().check(db));
+            InvariantChecker.inReadOnlySnapshot(db, tx -> {
+                InvariantChecker checker = new InvariantChecker();
+                violations.addAll(checker.check(tx));
+                trial.addAll(checker.trialBalance(tx));
+                return 0;
+            });
             return 0;
         });
-        violations.forEach(v -> out.println(v.invariant() + " " + v.detail()));
+        if (json) {
+            try {
+                out.println(new ObjectMapper().writeValueAsString(jsonBody(violations, trial)));
+            } catch (Exception e) {
+                err.println("error: could not write JSON");
+                return 1;
+            }
+        } else {
+            violations.forEach(v -> out.println(v.invariant() + " " + v.detail()));
+            for (InvariantChecker.TrialBalance row : trial) {
+                out.println("trial " + row.currency()
+                        + " customer " + row.customerBalanceSumMinor()
+                        + " system " + row.systemBalanceSumMinor()
+                        + " net " + row.netBalanceSumMinor()
+                        + " accounts " + row.accountCount()
+                        + " entries " + row.journalEntryCount()
+                        + " postings " + row.postingCount()
+                        + " pendingOutbox " + row.pendingOutboxCount()
+                        + " deadOutbox " + row.deadOutboxCount());
+            }
+        }
         log.info("{} invariant violation(s)", violations.size());
         return violations.isEmpty() ? 0 : 1;
+    }
+
+    private static Map<String, Object> jsonBody(
+            List<InvariantChecker.Violation> violations, List<InvariantChecker.TrialBalance> trial) {
+        List<Map<String, String>> violationRows = new ArrayList<>();
+        for (InvariantChecker.Violation violation : violations) {
+            Map<String, String> row = new LinkedHashMap<>();
+            row.put("invariant", violation.invariant());
+            row.put("detail", violation.detail());
+            violationRows.add(row);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("violations", violationRows);
+        body.put("trialBalance", trial);
+        return body;
     }
 
     /** Package-private for {@code MaintenanceCommandsSpec}. */
