@@ -58,12 +58,11 @@ public final class Idempotency {
      * and a retry with the same key runs again.
      */
     public Result execute(Request request, Function<DSLContext, Completed> work) {
-        return tx.inTransaction(t -> {
+        Result result = tx.inTransaction(t -> {
             for (int attempt = 1; !claim(t, request); attempt++) {
                 faults.at(AFTER_CONFLICT);
                 Optional<Result> stored = replay(t, request);
                 if (stored.isPresent()) {
-                    metrics.idempotency("replayed");
                     return stored.get();
                 }
                 // The snapshot was purged between the conflict and the read. Claim again: the work
@@ -79,9 +78,11 @@ public final class Idempotency {
                     .set(IDEMPOTENCY_KEYS.RESOURCE_ID, done.resourceId())
                     .where(key(request))
                     .execute();
-            metrics.idempotency("fresh");
             return new Result(done.status(), done.body(), false);
         });
+        // Counted after the commit: an attempt that rolled back and ran again is not an outcome.
+        metrics.idempotency(result.replayed() ? "replayed" : "fresh");
+        return result;
     }
 
     /** True if this transaction now holds the key; false if a committed row already had it. */

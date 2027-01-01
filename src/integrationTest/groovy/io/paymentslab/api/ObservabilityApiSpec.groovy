@@ -27,6 +27,7 @@ class ObservabilityApiSpec extends Specification {
 
     static final String UUID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
     static final String VALID_ID = "client-req-22"
+    static final String POSTED = 'payments_transfers_total{decline_reason="none",status="POSTED"}'
     static final Currency EUR = Currency.getInstance("EUR")
 
     @Shared TestDatabase db = TestDatabases.create()
@@ -65,7 +66,7 @@ class ObservabilityApiSpec extends Specification {
         response.statusCode() == status
         response.headers().firstValue("X-Request-Id").orElse(null) == VALID_ID
         if (status >= 400) {
-            json(response).correlationId == VALID_ID
+            assert json(response).correlationId == VALID_ID
         }
 
         where:
@@ -181,6 +182,7 @@ class ObservabilityApiSpec extends Specification {
         scrape.contains("payments_transfers_total")
         scrape.contains("payments_idempotency_total")
         scrape.contains("payments_tx_retries_total")
+        value(scrape, 'payments_outbox_events{status="DEAD"}') == 0
         scrape.contains("/v1/transfers")
         scrape.contains("/v1/accounts/{accountId}")
         !scrape.contains(source.toString())
@@ -194,6 +196,74 @@ class ObservabilityApiSpec extends Specification {
 
         cleanup:
         logs.close()
+    }
+
+    def "only a committed transfer is counted, once, and not again when it is replayed"() {
+        given: "a commit that fails with a serialization error every time"
+        def source = fundedAccount(alice, 100_00)
+        def key = UUID.randomUUID().toString()
+        def payload = """{"sourceAccountId":"$source","destinationAccountId":"$bobAccount","amountMinor":2500,"currency":"EUR"}"""
+        db.dsl.execute("""
+            CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS
+            'BEGIN RAISE EXCEPTION USING ERRCODE = ''40001'', MESSAGE = ''forced''; END'""")
+        db.dsl.execute("""
+            CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON payments
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit()""")
+        def before = scrape()
+
+        when:
+        def refused = api.post("/v1/transfers", alice.bearer, key, payload)
+        def afterRefusal = scrape()
+        db.dsl.execute("DROP TRIGGER fail_commit ON payments")
+        def posted = api.post("/v1/transfers", alice.bearer, key, payload)
+        def replayed = api.post("/v1/transfers", alice.bearer, key, payload)
+        def afterSuccess = scrape()
+
+        then: "three attempts were rolled back: three retries, no transfer, no fresh key"
+        refused.statusCode() == 503
+        added(before, afterRefusal, 'payments_tx_retries_total{sqlstate="40001"}') == 3
+        added(before, afterRefusal, 'payments_tx_contention_exhausted_total') == 1
+        added(before, afterRefusal, POSTED) == 0
+        added(before, afterRefusal, 'payments_idempotency_total{outcome="fresh"}') == 0
+
+        and:
+        posted.statusCode() == 201
+        replayed.headers().firstValue("Idempotent-Replayed").orElse(null) == "true"
+        added(afterRefusal, afterSuccess, POSTED) == 1
+        added(afterRefusal, afterSuccess, 'payments_idempotency_total{outcome="fresh"}') == 1
+        added(afterRefusal, afterSuccess, 'payments_idempotency_total{outcome="replayed"}') == 1
+
+        cleanup:
+        db.dsl.execute("DROP TRIGGER IF EXISTS fail_commit ON payments")
+        db.dsl.execute("DROP FUNCTION IF EXISTS fail_commit()")
+    }
+
+    def "a reversal is counted as REVERSED"() {
+        given:
+        def source = fundedAccount(alice, 100_00)
+        def transfer = json(api.post("/v1/transfers", alice.bearer, UUID.randomUUID().toString(),
+                """{"sourceAccountId":"$source","destinationAccountId":"$bobAccount","amountMinor":2500,"currency":"EUR"}"""))
+        def before = scrape()
+
+        when:
+        def reversed = api.post("/v1/transfers/${transfer.id}/reversal", operator.bearer, UUID.randomUUID().toString(), "{}")
+
+        then:
+        reversed.statusCode() == 201
+        added(before, scrape(), 'payments_transfers_total{decline_reason="none",status="REVERSED"}') == 1
+    }
+
+    private String scrape() {
+        send("GET", "/metrics", null, null, null, null).body()
+    }
+
+    private static double added(String before, String after, String series) {
+        value(after, series) - value(before, series)
+    }
+
+    private static double value(String scrape, String series) {
+        def line = scrape.readLines().find { it.startsWith(series + " ") }
+        line == null ? 0 : line.substring(series.length() + 1).toDouble()
     }
 
     private HttpResponse<String> send(String method, String path, String who, String key, String body, String requestId) {

@@ -21,7 +21,7 @@ import org.jooq.impl.DSL;
 public final class TxRunner {
 
     static final int MAX_ATTEMPTS = 3;
-    private static final Set<String> TRANSIENT = Set.of("40P01", "40001", "55P03");
+    static final Set<String> TRANSIENT = Set.of("40P01", "40001", "55P03");
 
     private final DSLContext db;
     private final LongConsumer pause;

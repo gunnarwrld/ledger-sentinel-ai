@@ -189,6 +189,16 @@ Delivery is at-least-once. The consumer dedupes by `event_id`. Nothing here is e
 | D5: stopping Redis routes the next transfer to REVIEW (`VELOCITY_UNAVAILABLE`), moves no money, and `/health/ready` stays 200 with `redis: DOWN` | `FraudOutageSpec` | integration | VERIFIED |
 | Concurrent transfers during a Redis outage go to REVIEW; account reads stay 200; after Redis returns, posting resumes without a restart | `FraudOutageSpec` | integration | VERIFIED |
 
+## Request ids, logs and metrics (issue #22)
+
+| Requirement | Spec | Level | Status |
+|---|---|---|---|
+| T7: every answer carries `X-Request-Id`; a safe value is echoed, anything else is replaced; `correlationId` in an error body is the same id | `RequestIdsSpec`, `ObservabilityApiSpec` | unit, integration | VERIFIED |
+| A log entry is one line of JSON on stderr with the request fields, also when the message contains a line break | `LogbackJsonSpec` | unit | VERIFIED |
+| T9: no API key, reference, account, transfer or caller id in a scrape | `ObservabilityApiSpec` | integration | VERIFIED |
+| A transfer and its key are counted once, after the commit; a rolled-back attempt and a replay are not counted as transfers | `ObservabilityApiSpec` | integration | VERIFIED |
+| A scrape runs at most one outbox query every ten seconds and none before the runtime user check; made-up HTTP methods share one label | `MetricsSpec` | unit | VERIFIED |
+
 ## Journal actor attribution (issue #19)
 
 | Requirement | Spec | Level | Status |

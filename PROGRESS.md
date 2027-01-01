@@ -120,6 +120,15 @@ Every HTTP answer now carries `X-Request-Id`. A missing or unsafe value is repla
 - Red: `test --tests '*RequestIdsSpec'`, 13 tests, 13 failed (`RequestIds` missing). `integrationTest --tests '*ObservabilityApiSpec'`, 10 tests, 10 failed (no `X-Request-Id`, `/metrics` 404).
 - Green: those specs plus the related API specs, all passed. Full run: `test integrationTest`, unit 251 / 0 failed / 0 skipped, integration 464 / 0 failed / 0 skipped.
 
+Review of that change, same day. Four things were wrong and are fixed, each with a spec:
+
+- A transfer was counted inside its transaction, so a commit that failed and was retried counted a transfer that never existed, up to three times. Outcomes are now counted once, after the commit, in `HttpApi.executeTransfer` and `Idempotency.execute`. Red: 3 counted instead of 0.
+- Each scrape ran three counts over `outbox_events`, for anyone who could reach the port and before the runtime user check (ADR 0011). Now one query covers the three gauges, its answer is kept for ten seconds, and the gate is asked first. Unknown is NaN, not 0.
+- The HTTP method went into a label as the client sent it, so made-up methods created series without limit. Unknown methods now share `OTHER`.
+- The spec for the JSON logs only searched `logback.xml` for words. It now encodes an event and parses the line.
+
+Not measured yet from DESIGN §12: fraud decisions per rule, outbox age and delivery retries. Full run after the review: unit 256 / 0 failed / 0 skipped, integration 466 / 0 failed / 0 skipped, on a local PostgreSQL 18.7 without Docker.
+
 ### 2026-12-31 · Persist operator review attribution and note (#28)
 
 **FraudApiSpec, RuntimeRoleSpec, MigrationSpec, TransferApiSpec, ReversalApiSpec and OpenApiContractSpec VERIFIED.** This work is proposed, not decided.

@@ -52,6 +52,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import org.jooq.DSLContext;
 import org.slf4j.Logger;
@@ -143,7 +144,7 @@ public final class HttpApi {
 
     public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults, FraudScreen fraud,
             RuntimeDbUserGate dbUser) {
-        this(bindAddress, port, health, db, faults, fraud, dbUser, new Metrics());
+        this(bindAddress, port, health, db, faults, fraud, dbUser, Metrics.NOOP);
     }
 
     public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults, FraudScreen fraud,
@@ -154,9 +155,9 @@ public final class HttpApi {
         this.health = health;
         this.db = db;
         this.fraud = fraud;
-        this.metrics = metrics == null ? new Metrics() : metrics;
+        this.metrics = metrics;
         this.idempotency = new Idempotency(new TxRunner(db, this.metrics), faults, this.metrics);
-        this.transfers = new TransferService(new LedgerService(), accounts, new OutboxWriter(), faults, fraud, this.metrics);
+        this.transfers = new TransferService(new LedgerService(), accounts, new OutboxWriter(), faults, fraud);
         this.http = Service.ignite().ipAddress(bindAddress).port(port);
         // Spark's default handler calls System.exit(100) from a background thread when the
         // server cannot start (for example, the port is taken). Record the failure instead and
@@ -417,12 +418,9 @@ public final class HttpApi {
                 .add(source).add(destination).add(amount).add(currency.getCurrencyCode()).add(reference).hash();
         TransferCommand command = new TransferCommand(
                 caller.id(), key, source, destination, TransferAmount.of(amount, currency), reference);
-        Idempotency.Result result = idempotency.execute(
-                new Idempotency.Request(caller.id(), CREATE_TRANSFER, key, fingerprint),
-                tx -> {
-                    Transfer transfer = transfers.create(tx, command);
-                    return new Idempotency.Completed(201, write(transferBody(transfer, false)), transfer.id());
-                });
+        Idempotency.Result result = executeTransfer(
+                new Idempotency.Request(caller.id(), CREATE_TRANSFER, key, fingerprint), 201, false,
+                tx -> transfers.create(tx, command));
         return respond(response, result);
     }
 
@@ -442,18 +440,16 @@ public final class HttpApi {
             throw ApiException.validation(errors);
         }
         byte[] fingerprint = RequestFingerprint.of(REVERSE_TRANSFER).add(transferId).hash();
-        Idempotency.Result result = idempotency.execute(
-                new Idempotency.Request(caller.id(), REVERSE_TRANSFER, key, fingerprint),
+        Idempotency.Result result = executeTransfer(
+                new Idempotency.Request(caller.id(), REVERSE_TRANSFER, key, fingerprint), 201, true,
                 tx -> {
-                    Transfer reversed;
                     try {
-                        reversed = transfers.reverse(tx, transferId, caller.id());
+                        return transfers.reverse(tx, transferId, caller.id());
                     } catch (InsufficientFundsException notCovered) {
                         throw ApiException.insufficientFunds();
                     } catch (AccountNotActiveException closed) {
                         throw ApiException.accountNotActive();
                     }
-                    return new Idempotency.Completed(201, write(transferBody(reversed, true)), reversed.id());
                 });
         return respond(response, result);
     }
@@ -471,13 +467,30 @@ public final class HttpApi {
             throw ApiException.validation(errors);
         }
         byte[] fingerprint = RequestFingerprint.of(REVIEW_TRANSFER).add(transferId).add(decision).add(note).hash();
-        Idempotency.Result result = idempotency.execute(
-                new Idempotency.Request(caller.id(), REVIEW_TRANSFER, key, fingerprint),
-                tx -> {
-                    Transfer transfer = transfers.review(tx, transferId, "APPROVE".equals(decision), caller.id(), note);
-                    return new Idempotency.Completed(200, write(transferBody(transfer, true)), transfer.id());
-                });
+        Idempotency.Result result = executeTransfer(
+                new Idempotency.Request(caller.id(), REVIEW_TRANSFER, key, fingerprint), 200, true,
+                tx -> transfers.review(tx, transferId, "APPROVE".equals(decision), caller.id(), note));
         return respond(response, result);
+    }
+
+    /**
+     * Changes a transfer under its idempotency key and counts the outcome once the transaction has
+     * committed. An attempt that rolled back and a replay change nothing, so neither is counted.
+     */
+    private Idempotency.Result executeTransfer(
+            Idempotency.Request request, int status, boolean operatorView, Function<DSLContext, Transfer> change) {
+        AtomicReference<Transfer> changed = new AtomicReference<>();
+        Idempotency.Result result = idempotency.execute(request, tx -> {
+            Transfer transfer = change.apply(tx);
+            changed.set(transfer);
+            return new Idempotency.Completed(status, write(transferBody(transfer, operatorView)), transfer.id());
+        });
+        if (!result.replayed()) {
+            Transfer transfer = changed.get();
+            metrics.transfer(transfer.status().name(),
+                    transfer.declineReason() == null ? null : transfer.declineReason().name());
+        }
+        return result;
     }
 
     /** The creator can read a transfer, and so can operators; anyone else gets the same 404 as an unknown id. */

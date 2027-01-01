@@ -47,7 +47,7 @@ public final class App implements AutoCloseable {
             // request reaches the database until it passes (ADR 0011).
             RuntimeDbUserGate dbUser = RuntimeDbUserGate.forDatabase(database.dsl(), config.allowPrivilegedDbUser());
             dbUser.checkAtStartup();
-            metrics.bindOutbox(database.dsl());
+            metrics.bindOutbox(database.dsl(), dbUser::isOpen);
             api = new HttpApi(config.httpBindAddress(), config.httpPort(),
                     new HealthService(database.dsl(), redis, dbUser), database.dsl(), faults, fraud, dbUser, metrics);
             api.start();

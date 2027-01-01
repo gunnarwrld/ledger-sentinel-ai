@@ -21,7 +21,6 @@ import io.paymentslab.money.SupportedCurrencies;
 import io.paymentslab.money.TransferAmount;
 import io.paymentslab.outbox.OutboxWriter;
 import io.paymentslab.platform.FaultInjector;
-import io.paymentslab.platform.Metrics;
 import java.io.UncheckedIOException;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
@@ -51,23 +50,15 @@ public final class TransferService {
     private final OutboxWriter outbox;
     private final FaultInjector faults;
     private final FraudScreen fraud;
-    private final Metrics metrics;
     private final ObjectMapper json = new ObjectMapper();
 
     public TransferService(
             LedgerService ledger, AccountQueries accounts, OutboxWriter outbox, FaultInjector faults, FraudScreen fraud) {
-        this(ledger, accounts, outbox, faults, fraud, Metrics.NOOP);
-    }
-
-    public TransferService(
-            LedgerService ledger, AccountQueries accounts, OutboxWriter outbox, FaultInjector faults, FraudScreen fraud,
-            Metrics metrics) {
         this.ledger = ledger;
         this.accounts = accounts;
         this.outbox = outbox;
         this.faults = faults;
         this.fraud = fraud;
-        this.metrics = metrics == null ? Metrics.NOOP : metrics;
     }
 
     /**
@@ -200,7 +191,6 @@ public final class TransferService {
         Transfer transfer = toTransfer(reversed);
         outbox.append(tx, "transfer", transfer.id(), "transfer.reversed", eventPayload(transfer, decisionOf(reversed)));
         faults.at(REVERSAL_BEFORE_COMMIT);
-        metrics.transfer(transfer.status().name(), null);
         return transfer;
     }
 
@@ -257,7 +247,6 @@ public final class TransferService {
         Transfer transfer = toTransfer(payment);
         outbox.append(tx, "transfer", transfer.id(), eventType, eventPayload(transfer, decision));
         faults.at(BEFORE_COMMIT);
-        metrics.transfer(transfer.status().name(), transfer.declineReason() == null ? null : transfer.declineReason().name());
         return transfer;
     }
 
@@ -283,7 +272,6 @@ public final class TransferService {
         Transfer transfer = toTransfer(updated);
         outbox.append(tx, "transfer", transfer.id(), eventType, eventPayload(transfer, screened));
         faults.at(BEFORE_COMMIT);
-        metrics.transfer(transfer.status().name(), transfer.declineReason() == null ? null : transfer.declineReason().name());
         return transfer;
     }
 

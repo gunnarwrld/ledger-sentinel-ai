@@ -72,6 +72,7 @@ dependencies {
     testImplementation(libs.groovy)
     testImplementation(libs.groovy.json)
     testImplementation(libs.groovy.yaml)
+    testImplementation(libs.logback.classic)
     testImplementation(platform(libs.junit.bom))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
