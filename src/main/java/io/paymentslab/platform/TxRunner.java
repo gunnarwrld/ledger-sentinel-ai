@@ -25,6 +25,7 @@ public final class TxRunner {
 
     private final DSLContext db;
     private final LongConsumer pause;
+    private final Metrics metrics;
 
     public TxRunner(DSLContext db) {
         this(db, TxRunner::sleep);
@@ -32,8 +33,17 @@ public final class TxRunner {
 
     /** {@code pause} receives each backoff in milliseconds; specs record it instead of sleeping. */
     public TxRunner(DSLContext db, LongConsumer pause) {
+        this(db, pause, Metrics.NOOP);
+    }
+
+    public TxRunner(DSLContext db, Metrics metrics) {
+        this(db, TxRunner::sleep, metrics);
+    }
+
+    public TxRunner(DSLContext db, LongConsumer pause, Metrics metrics) {
         this.db = db;
         this.pause = pause;
+        this.metrics = metrics == null ? Metrics.NOOP : metrics;
     }
 
     public <T> T inTransaction(Function<DSLContext, T> work) {
@@ -48,7 +58,9 @@ public final class TxRunner {
                 if (!TRANSIENT.contains(sqlState(e))) {
                     throw e;
                 }
+                metrics.txRetry(sqlState(e));
                 if (attempt == MAX_ATTEMPTS) {
+                    metrics.contentionExhausted();
                     throw new ContentionException(e);
                 }
                 pause.accept(backoffMillis(attempt));

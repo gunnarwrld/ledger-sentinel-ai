@@ -33,6 +33,7 @@ import io.paymentslab.payments.TransferService;
 import io.paymentslab.platform.ContentionException;
 import io.paymentslab.platform.FaultInjector;
 import io.paymentslab.platform.HealthService;
+import io.paymentslab.platform.Metrics;
 import io.paymentslab.platform.RuntimeDbUserGate;
 import io.paymentslab.platform.TxRunner;
 import java.io.UncheckedIOException;
@@ -55,6 +56,7 @@ import java.util.regex.Pattern;
 import org.jooq.DSLContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import spark.Filter;
 import spark.Request;
 import spark.Response;
@@ -69,7 +71,10 @@ public final class HttpApi {
 
     private static final String JSON = "application/json";
     private static final String PROBLEM_JSON = "application/problem+json";
+    private static final String PROMETHEUS = "text/plain; version=0.0.4; charset=utf-8";
     private static final String CALLER = "caller";
+    private static final String REQUEST_ID = "requestId";
+    private static final String STARTED_AT = "startedAt";
     private static final int DEFAULT_LIMIT = 50;
     private static final int MAX_LIMIT = 200;
     /** Largest body a POST may declare. The check reads Content-Length only, so the body is never buffered. */
@@ -90,6 +95,19 @@ public final class HttpApi {
             Set.of("sourceAccountId", "destinationAccountId", "amountMinor", "currency", "reference");
     private static final Set<String> REVIEW_FIELDS = Set.of("decision", "note");
     private static final List<String> REVIEW_DECISIONS = List.of("APPROVE", "DECLINE");
+    /** Templates used as metric labels. A raw URI would put account and transfer ids in Prometheus. */
+    private static final List<String> ROUTE_TEMPLATES = List.of(
+            "/health/live",
+            "/health/ready",
+            "/metrics",
+            "/v1/accounts",
+            "/v1/accounts/{accountId}",
+            "/v1/accounts/{accountId}/entries",
+            "/v1/admin/fundings",
+            "/v1/transfers",
+            "/v1/transfers/{transferId}",
+            "/v1/transfers/{transferId}/reversal",
+            "/v1/admin/reviews/{transferId}");
     private static final int MAX_REFERENCE = 140;
     private static final int MAX_REVIEW_NOTE = 500;
 
@@ -106,6 +124,7 @@ public final class HttpApi {
     private final Idempotency idempotency;
     private final TransferService transfers;
     private final FraudScreen fraud;
+    private final Metrics metrics;
     private final ObjectMapper json = new ObjectMapper();
     private final AtomicReference<Exception> startupFailure = new AtomicReference<>();
 
@@ -124,14 +143,20 @@ public final class HttpApi {
 
     public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults, FraudScreen fraud,
             RuntimeDbUserGate dbUser) {
+        this(bindAddress, port, health, db, faults, fraud, dbUser, new Metrics());
+    }
+
+    public HttpApi(String bindAddress, int port, HealthService health, DSLContext db, FaultInjector faults, FraudScreen fraud,
+            RuntimeDbUserGate dbUser, Metrics metrics) {
         this.bindAddress = bindAddress;
         this.dbUser = dbUser;
         this.requestedPort = port;
         this.health = health;
         this.db = db;
         this.fraud = fraud;
-        this.idempotency = new Idempotency(new TxRunner(db), faults);
-        this.transfers = new TransferService(new LedgerService(), accounts, new OutboxWriter(), faults, fraud);
+        this.metrics = metrics == null ? new Metrics() : metrics;
+        this.idempotency = new Idempotency(new TxRunner(db, this.metrics), faults, this.metrics);
+        this.transfers = new TransferService(new LedgerService(), accounts, new OutboxWriter(), faults, fraud, this.metrics);
         this.http = Service.ignite().ipAddress(bindAddress).port(port);
         // Spark's default handler calls System.exit(100) from a background thread when the
         // server cannot start (for example, the port is taken). Record the failure instead and
@@ -141,6 +166,10 @@ public final class HttpApi {
 
     /** Registers routes and blocks until the server is listening or has failed to start. */
     public void start() {
+        // First, so every answer, including health, 4xx and unknown routes, carries a request id.
+        http.before(guarded((Filter) this::assignRequestId));
+        http.afterAfter(guarded((Filter) this::finishRequest));
+
         http.get("/health/live", guarded((request, response) -> {
             response.type(JSON);
             return json.writeValueAsString(Map.of("status", "UP"));
@@ -153,6 +182,11 @@ public final class HttpApi {
             response.status(readiness.ready() ? 200 : 503);
             response.type(JSON);
             return json.writeValueAsString(body);
+        }));
+        // OpenAPI: Prometheus metrics, internal network only, no API key (security: []).
+        http.get("/metrics", guarded((request, response) -> {
+            response.type(PROMETHEUS);
+            return metrics.scrape();
         }));
 
         // Runs before Spark looks for a matching route, so it covers every /v1 route, including
@@ -168,7 +202,9 @@ public final class HttpApi {
             }
         }));
         http.before("/v1/*", guarded((Filter) (request, response) -> {
-            request.attribute(CALLER, authenticate(request));
+            Caller caller = authenticate(request);
+            request.attribute(CALLER, caller);
+            MDC.put("callerId", caller.id().toString());
         }));
         http.post("/v1/accounts", guarded((Route) this::openAccount));
         http.get("/v1/accounts/:accountId", guarded((Route) this::getAccount));
@@ -181,39 +217,39 @@ public final class HttpApi {
 
         http.notFound((request, response) -> {
             response.type(PROBLEM_JSON);
-            return write(ApiException.notFound().problem(null));
+            return write(ApiException.notFound().problem(requestId(request)));
         });
-        http.exception(ApiException.class, (e, request, response) -> problem(response, e, null));
+        http.exception(ApiException.class, (e, request, response) -> problem(request, response, e));
         http.exception(IdempotencyKeyReusedException.class,
-                (e, request, response) -> problem(response, ApiException.idempotencyKeyReused(), null));
+                (e, request, response) -> problem(request, response, ApiException.idempotencyKeyReused()));
         http.exception(IdempotencyKeyExpiredException.class,
-                (e, request, response) -> problem(response, ApiException.idempotencyKeyExpired(e.getMessage(), e.location()), null));
+                (e, request, response) -> problem(request, response, ApiException.idempotencyKeyExpired(e.getMessage(), e.location())));
         http.exception(RequestInProgressException.class,
-                (e, request, response) -> problem(response, ApiException.requestInProgress(), null));
+                (e, request, response) -> problem(request, response, ApiException.requestInProgress()));
         http.exception(AccountNotVisibleException.class,
-                (e, request, response) -> problem(response, ApiException.notFound(), null));
+                (e, request, response) -> problem(request, response, ApiException.notFound()));
         http.exception(TransferNotFoundException.class,
-                (e, request, response) -> problem(response, ApiException.notFound(), null));
+                (e, request, response) -> problem(request, response, ApiException.notFound()));
         http.exception(HoldSourceNotOwnedException.class,
-                (e, request, response) -> problem(response, ApiException.invalidAccountCombination(
-                        "The transfer's caller doesn't own its source account. Decline it instead."), null));
+                (e, request, response) -> problem(request, response, ApiException.invalidAccountCombination(
+                        "The transfer's caller doesn't own its source account. Decline it instead.")));
         http.exception(InvalidStateTransitionException.class,
-                (e, request, response) -> problem(response, ApiException.invalidStateTransition(), null));
+                (e, request, response) -> problem(request, response, ApiException.invalidStateTransition()));
         http.exception(ContentionException.class, (e, request, response) -> {
             log.warn("transaction retries exhausted", e);
-            problem(response, ApiException.contention(), null);
+            problem(request, response, ApiException.contention());
         });
         http.exception(Exception.class, (e, request, response) -> {
             if (isAcquireTimeout(e)) {
                 // Hikari waited 1 s for a connection and gave up. Overload, not a bug, and nothing committed.
                 log.warn("database connection unavailable");
-                problem(response, ApiException.dependencyUnavailable(), null);
+                problem(request, response, ApiException.dependencyUnavailable());
                 return;
             }
             // The client gets an id, never the exception: its message can hold SQL or data.
-            String correlationId = UUID.randomUUID().toString();
+            String correlationId = requestId(request);
             log.error("unhandled error, correlationId={}", correlationId, e);
-            problem(response, ApiException.internal(), correlationId);
+            problem(request, response, ApiException.internal());
         });
 
         http.init();
@@ -610,6 +646,78 @@ public final class HttpApi {
             }
         }
         return false;
+    }
+
+    private void assignRequestId(Request request, Response response) {
+        String requestId = RequestIds.resolve(request.headers("X-Request-Id"));
+        request.attribute(REQUEST_ID, requestId);
+        request.attribute(STARTED_AT, System.nanoTime());
+        response.header("X-Request-Id", requestId);
+        MDC.put("requestId", requestId);
+        MDC.put("httpMethod", request.requestMethod());
+        String route = routeLabel(request);
+        MDC.put("route", route);
+        request.attribute("route", route);
+    }
+
+    private void finishRequest(Request request, Response response) {
+        try {
+            Long started = request.attribute(STARTED_AT);
+            long nanos = started == null ? 0L : System.nanoTime() - started;
+            metrics.http(request.requestMethod(), routeLabel(request), response.status(), nanos);
+            log.debug("request completed");
+        } finally {
+            MDC.clear();
+        }
+    }
+
+    private static String requestId(Request request) {
+        String assigned = request.attribute(REQUEST_ID);
+        if (assigned != null) {
+            return assigned;
+        }
+        return RequestIds.resolve(request.headers("X-Request-Id"));
+    }
+
+    /** Route template for metrics: never the raw URI, which can hold account or transfer ids. */
+    static String routeLabel(Request request) {
+        String path = request.uri();
+        if (path == null) {
+            return "unmatched";
+        }
+        int query = path.indexOf('?');
+        if (query >= 0) {
+            path = path.substring(0, query);
+        }
+        for (String template : ROUTE_TEMPLATES) {
+            if (matchesTemplate(template, path)) {
+                return template;
+            }
+        }
+        return "unmatched";
+    }
+
+    private static boolean matchesTemplate(String template, String path) {
+        String[] expected = template.split("/", -1);
+        String[] actual = path.split("/", -1);
+        if (expected.length != actual.length) {
+            return false;
+        }
+        for (int i = 0; i < expected.length; i++) {
+            String segment = expected[i];
+            if (segment.startsWith("{") && segment.endsWith("}")) {
+                if (actual[i].isEmpty()) {
+                    return false;
+                }
+            } else if (!segment.equals(actual[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void problem(Request request, Response response, ApiException e) {
+        problem(response, e, requestId(request));
     }
 
     private void problem(Response response, ApiException e, String correlationId) {

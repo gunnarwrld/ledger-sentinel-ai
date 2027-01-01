@@ -188,7 +188,7 @@ class TransferApiSpec extends Specification {
         reference.statusCode() == 404
         response.statusCode() == 404
         json(response).code == "NOT_FOUND"
-        response.body() == reference.body()
+        json(response).findAll { it.key != "correlationId" } == json(reference).findAll { it.key != "correlationId" }
         counts() == before
 
         where:
@@ -270,7 +270,7 @@ class TransferApiSpec extends Specification {
         json(asAlice) == posted
         json(asOperator) == posted
         asBob.statusCode() == 404
-        asBob.body() == unknown.body()
+        json(asBob).findAll { it.key != "correlationId" } == json(unknown).findAll { it.key != "correlationId" }
     }
 
     def "a NUL in the reference is 400 VALIDATION_FAILED, stores nothing, and leaves the key free"() {

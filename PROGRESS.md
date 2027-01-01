@@ -111,6 +111,15 @@ Phase 2 is complete and every acceptance item has evidence. Before Phase 3, plea
 
 ## Log
 
+### 2027-01-01 · Request ids, JSON logs and Prometheus metrics (#22)
+
+**RequestIdsSpec, LogbackJsonSpec, ObservabilityApiSpec, AuthApiSpec, TransferApiSpec, AccountApiSpec, ErrorResponsesApiSpec, PoolExhaustionApiSpec, OpenApiContractSpec and CreateCallerCommandSpec VERIFIED.** This work is proposed, not decided.
+
+Every HTTP answer now carries `X-Request-Id`. A missing or unsafe value is replaced with a UUIDv4 and is never echoed or logged. Problem bodies use the same id as `correlationId`. Logs are JSON on stderr with MDC `requestId`, `callerId`, `httpMethod` and `route`. `GET /metrics` is public, matching OpenAPI `security: []` and "Internal network only"; labels are route templates, never ids. Proposed: Micrometer 1.15.12 and logstash-logback-encoder 8.1 (Jackson 2, Logback 1.6). Encoder 9.0 needs Jackson 3, so it was not used. `LOG_FORMAT=plain` was not added.
+
+- Red: `test --tests '*RequestIdsSpec'`, 13 tests, 13 failed (`RequestIds` missing). `integrationTest --tests '*ObservabilityApiSpec'`, 10 tests, 10 failed (no `X-Request-Id`, `/metrics` 404).
+- Green: those specs plus the related API specs, all passed. Full run: `test integrationTest`, unit 251 / 0 failed / 0 skipped, integration 464 / 0 failed / 0 skipped.
+
 ### 2026-12-31 · Persist operator review attribution and note (#28)
 
 **FraudApiSpec, RuntimeRoleSpec, MigrationSpec, TransferApiSpec, ReversalApiSpec and OpenApiContractSpec VERIFIED.** This work is proposed, not decided.

@@ -82,7 +82,8 @@ class AuthApiSpec extends Specification {
         response.statusCode() == 401
         contentType(response).startsWith("application/problem+json")
         response.headers().firstValue("WWW-Authenticate").orElse(null) == 'Bearer realm="payments-lab"'
-        json(response) == UNAUTHENTICATED
+        json(response).findAll { it.key != "correlationId" } == UNAUTHENTICATED
+        json(response).correlationId == response.headers().firstValue("X-Request-Id").orElse(null)
         ContractSchemas.violations(json(response), "Problem") == []
 
         where:

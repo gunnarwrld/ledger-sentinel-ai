@@ -4,6 +4,7 @@ import static io.paymentslab.db.Tables.IDEMPOTENCY_KEYS;
 
 import io.paymentslab.db.tables.records.IdempotencyKeysRecord;
 import io.paymentslab.platform.FaultInjector;
+import io.paymentslab.platform.Metrics;
 import io.paymentslab.platform.TxRunner;
 import java.security.MessageDigest;
 import java.util.Optional;
@@ -36,14 +37,20 @@ public final class Idempotency {
 
     private final TxRunner tx;
     private final FaultInjector faults;
+    private final Metrics metrics;
 
     public Idempotency(TxRunner tx) {
         this(tx, FaultInjector.NONE);
     }
 
     public Idempotency(TxRunner tx, FaultInjector faults) {
+        this(tx, faults, Metrics.NOOP);
+    }
+
+    public Idempotency(TxRunner tx, FaultInjector faults, Metrics metrics) {
         this.tx = tx;
         this.faults = faults;
+        this.metrics = metrics == null ? Metrics.NOOP : metrics;
     }
 
     /**
@@ -56,6 +63,7 @@ public final class Idempotency {
                 faults.at(AFTER_CONFLICT);
                 Optional<Result> stored = replay(t, request);
                 if (stored.isPresent()) {
+                    metrics.idempotency("replayed");
                     return stored.get();
                 }
                 // The snapshot was purged between the conflict and the read. Claim again: the work
@@ -71,12 +79,13 @@ public final class Idempotency {
                     .set(IDEMPOTENCY_KEYS.RESOURCE_ID, done.resourceId())
                     .where(key(request))
                     .execute();
+            metrics.idempotency("fresh");
             return new Result(done.status(), done.body(), false);
         });
     }
 
     /** True if this transaction now holds the key; false if a committed row already had it. */
-    private static boolean claim(DSLContext t, Request request) {
+    private boolean claim(DSLContext t, Request request) {
         try {
             return t.insertInto(IDEMPOTENCY_KEYS)
                     .set(IDEMPOTENCY_KEYS.CALLER_ID, request.callerId())
@@ -89,6 +98,7 @@ public final class Idempotency {
         } catch (DataAccessException e) {
             // Waiting out lock_timeout here means a duplicate is still running: answer 409, don't retry.
             if ("55P03".equals(TxRunner.sqlState(e))) {
+                metrics.idempotency("in_progress");
                 throw new RequestInProgressException();
             }
             throw e;
@@ -99,12 +109,13 @@ public final class Idempotency {
      * READ COMMITTED gives this statement a fresh snapshot, so it sees the row the wait was for.
      * Empty when {@code purge-idempotency} deleted the row after the conflict.
      */
-    private static Optional<Result> replay(DSLContext t, Request request) {
+    private Optional<Result> replay(DSLContext t, Request request) {
         IdempotencyKeysRecord stored = t.selectFrom(IDEMPOTENCY_KEYS).where(key(request)).fetchOne();
         if (stored == null) {
             return Optional.empty();
         }
         if (!MessageDigest.isEqual(stored.getRequestHash(), request.fingerprint())) {
+            metrics.idempotency("conflict");
             throw new IdempotencyKeyReusedException();
         }
         return Optional.of(new Result(stored.getResponseStatus(), stored.getResponseBody(), true));

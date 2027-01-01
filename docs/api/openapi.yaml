@@ -14,6 +14,9 @@ info:
       clients branch on `code`. Any operation may answer `500` with code `INTERNAL`: a generic body
       and a `correlationId` to quote, never internals.
     - Account-scoped reads return `404` for accounts the caller does not own, so ids cannot be probed.
+    - Every response carries `X-Request-Id`. A caller may send a safe token (`^[A-Za-z0-9._-]{8,64}$`);
+      a missing or invalid value is replaced with a UUIDv4 and is never echoed. Problem bodies repeat
+      the same value as `correlationId`.
 servers:
   - url: http://localhost:8080
     description: Local development (binds 127.0.0.1 unless HTTP_BIND_ADDRESS is set)
@@ -300,15 +303,17 @@ paths:
 
   /metrics:
     get:
-      x-status: planned
-      x-phase: 5
       tags: [health]
       operationId: getMetrics
       summary: Prometheus metrics. Internal network only.
       security: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
       responses:
         "200":
           description: Prometheus text exposition format.
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
           content:
             text/plain:
               schema: { type: string }
@@ -352,11 +357,26 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: >
+        Optional caller token, 8 to 64 characters from `[A-Za-z0-9._-]`. Missing or invalid values
+        are replaced with a UUIDv4. The response always echoes the value the server kept.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 64
+        pattern: '^[A-Za-z0-9._-]{8,64}$'
 
   headers:
     IdempotentReplayed:
       description: Present and `true` when this is a stored response being replayed.
       schema: { type: boolean }
+    RequestId:
+      description: The request id kept for this call. Matches Problem.correlationId on errors.
+      schema: { type: string }
     RetryAfter:
       description: Seconds to wait before retrying.
       schema: { type: integer, minimum: 1 }

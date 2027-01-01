@@ -96,7 +96,7 @@ class AccountApiSpec extends Specification {
             def unknown = api.get("/v1/accounts/${UUID.randomUUID()}$route", viewer.bearer)
             assert response.statusCode() == 404
             assert json(response).code == "NOT_FOUND"
-            assert response.body() == unknown.body()
+            assert json(response).findAll { it.key != "correlationId" } == json(unknown).findAll { it.key != "correlationId" }
         }
 
         where:

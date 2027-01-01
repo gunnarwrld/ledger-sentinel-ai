@@ -1,10 +1,27 @@
 <configuration>
-  <!-- Plain text for now; JSON logs with correlation ids arrive in Phase 5. -->
+  <!-- JSON logs with request MDC fields. stderr, so stdout carries only command output. -->
   <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-    <!-- stderr, so stdout carries only command output (create-caller prints its key there). -->
     <target>System.err</target>
-    <encoder>
-      <pattern>%d{ISO8601} %-5level [%thread] %logger{36} - %msg%n</pattern>
+    <encoder class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
+      <providers>
+        <timestamp>
+          <fieldName>timestamp</fieldName>
+        </timestamp>
+        <logLevel>
+          <fieldName>level</fieldName>
+        </logLevel>
+        <threadName>
+          <fieldName>thread</fieldName>
+        </threadName>
+        <loggerName>
+          <fieldName>logger</fieldName>
+        </loggerName>
+        <message/>
+        <stackTrace>
+          <fieldName>stack_trace</fieldName>
+        </stackTrace>
+        <mdc/>
+      </providers>
     </encoder>
   </appender>
 
