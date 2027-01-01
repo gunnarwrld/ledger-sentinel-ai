@@ -178,7 +178,7 @@ public final class InvariantChecker {
                         SELECT e.new_status
                         FROM account_status_events e
                         WHERE e.account_id = a.id
-                        ORDER BY e.created_at DESC, e.id DESC
+                        ORDER BY e.seq DESC
                         LIMIT 1
                     ) last ON true
                     WHERE (last.new_status IS NULL AND a.status <> 'ACTIVE')

@@ -12,6 +12,9 @@ ALTER TABLE accounts
 
 CREATE TABLE account_status_events (
   id               uuid PRIMARY KEY,
+  -- The order of the changes. The row is written while the account is locked, so this number can't
+  -- run against the real order; the start time of a transaction that had to wait for the lock can.
+  seq              bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
   account_id       uuid NOT NULL REFERENCES accounts (id),
   previous_status  text NOT NULL
                      CONSTRAINT account_status_events_previous_known
@@ -22,11 +25,11 @@ CREATE TABLE account_status_events (
   reason           text NOT NULL
                      CONSTRAINT account_status_events_reason_length CHECK (char_length(reason) BETWEEN 1 AND 200),
   actor_id         uuid NOT NULL REFERENCES callers (id),
-  created_at       timestamptz NOT NULL DEFAULT now(),
+  created_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT account_status_events_changed CHECK (previous_status <> new_status)
 );
 
-CREATE INDEX account_status_events_account_idx ON account_status_events (account_id, created_at);
+CREATE INDEX account_status_events_account_idx ON account_status_events (account_id, seq);
 
 CREATE TRIGGER account_status_events_append_only
   BEFORE UPDATE OR DELETE ON account_status_events

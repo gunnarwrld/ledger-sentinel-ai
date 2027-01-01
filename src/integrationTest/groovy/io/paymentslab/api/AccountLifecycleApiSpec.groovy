@@ -4,6 +4,8 @@ import static io.paymentslab.support.ApiClient.json
 import static io.paymentslab.support.ApiClient.replayed
 
 import io.paymentslab.app.App
+import io.paymentslab.ledger.AccountLifecycleService
+import io.paymentslab.ledger.AccountStatus
 import io.paymentslab.ledger.InvariantChecker
 import io.paymentslab.ledger.SystemAccounts
 import io.paymentslab.support.ApiClient
@@ -201,6 +203,27 @@ class AccountLifecycleApiSpec extends Specification {
         control.statusCode() == 400
         extra.statusCode() == 400
         json(api.get("/v1/accounts/$account", alice.bearer)).status == "ACTIVE"
+    }
+
+    def "the history keeps the real order when a change waited for an earlier one"() {
+        given: "two changes: the one that starts first is the one that gets the account last"
+        def account = openAndFund(alice, 0)
+        def lifecycle = new AccountLifecycleService()
+
+        when:
+        db.inTransaction { first ->
+            first.fetchValue("SELECT now()")
+            db.inTransaction { second -> lifecycle.changeStatus(second, account, AccountStatus.FROZEN, "hold", operator.id) }
+            lifecycle.changeStatus(first, account, AccountStatus.ACTIVE, "cleared", operator.id)
+        }
+        def events = db.dsl.fetch(
+                "SELECT new_status, created_at FROM account_status_events WHERE account_id = ?::uuid ORDER BY seq", account)
+
+        then:
+        events*.get("new_status") == ["FROZEN", "ACTIVE"]
+        events[0].get("created_at", java.time.OffsetDateTime) < events[1].get("created_at", java.time.OffsetDateTime)
+        db.dsl.fetchValue("SELECT status FROM accounts WHERE id = ?::uuid", account) == "ACTIVE"
+        invariants.check(db.dsl) == []
     }
 
     def "closing while a transfer into the account runs never leaves CLOSED with money and never 500"() {
